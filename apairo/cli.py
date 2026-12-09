@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 from apairo.core.config import (
     DECLARATION_FILE,
@@ -1008,8 +1009,16 @@ version: 1
 channels:"""
 
 
-def _yaml_channel_key(name: str) -> str:
-    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else f'"{name}"'
+def _yaml_scalar(name: str) -> str:
+    """*name* as a YAML scalar that reads back as the same string.
+
+    A bare word is kept bare unless YAML would resolve it to a non-string
+    (``0``, ``2011_09_26``, ``yes``, ``null``). Anything else is a JSON string,
+    which YAML reads as double-quoted and which stays ASCII-only whatever the
+    locale the file is read in."""
+    if re.fullmatch(r"[A-Za-z0-9_-]+", name) and isinstance(yaml.safe_load(name), str):
+        return name
+    return json.dumps(name)
 
 
 def _declare_key_hint(channel_dir: Path, fmt: Format) -> str | None:
@@ -1112,12 +1121,12 @@ def cmd_declare(args: argparse.Namespace) -> int:
 
     lines = [_DECLARE_HEADER]
     for name, (loader, d, location) in channels.items():
-        lines.append(f"  {_yaml_channel_key(name)}:")
+        lines.append(f"  {_yaml_scalar(name)}:")
         lines.append(f"    loader: {loader}")
         if "directory" in location:
-            lines.append(f'    directory: "{location["directory"]}"')
+            lines.append(f"    directory: {_yaml_scalar(location['directory'])}")
         if "array_file" in location:
-            lines.append(f"    array_file: {location['array_file']}")
+            lines.append(f"    array_file: {_yaml_scalar(location['array_file'])}")
         lines.append("    # alias: <public name at load time>")
         fmt = get_format(loader)
         try:
@@ -1133,7 +1142,7 @@ def cmd_declare(args: argparse.Namespace) -> int:
         print(text, end="")
         return 0
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text)
+    out.write_text(text, encoding="utf-8")
     where = "applies to every sequence; " if is_root else ""
     print(f"wrote {out}  ({len(channels)} channel(s) -- {where}a scaffold; edit it)")
     return 0

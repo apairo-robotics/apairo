@@ -215,3 +215,16 @@ def test_window_does_not_cross_concat_seam():
     view = no_ids.repeat(2).window(3, reduce=members_reducer)
     assert view[3].data["members"] == [0]
     assert view[2].data["members"] == [0, 1, 2]
+
+
+def test_window_exposes_parent_keys():
+    """Review 2026-12-09 (core-time#5): a windowed view has keys, so concat,
+    join and filter on it work."""
+    ds = FakeDataset(4)
+    ds._set_keys(["a"])
+    win = ds.window(2, reduce=members_reducer)
+    assert win.keys == ["a"]
+    assert win.filter([0, 1]).keys == ["a"]
+    assert len(win.concat(win)) == 8
+    with pytest.raises(AttributeError, match="select"):
+        win.keys = ["b"]

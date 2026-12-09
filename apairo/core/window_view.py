@@ -107,6 +107,19 @@ class WindowView(AbstractDataset):
         self._seq = seq  # resolved once; None means single-sequence parent
 
     @property
+    def keys(self) -> list:
+        """The parent's channels, as a filtered view does (the reducer's output
+        is expected to keep them); read-only."""
+        return self._parent.keys
+
+    @keys.setter
+    def keys(self, keys: list) -> None:
+        raise AttributeError(
+            "A windowed view keeps its parent's channels; project them with "
+            "select([...])."
+        )
+
+    @property
     def anchors(self) -> np.ndarray:
         """Parent index of the anchor (newest) frame of every output window."""
         return self._anchors

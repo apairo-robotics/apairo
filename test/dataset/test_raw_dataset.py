@@ -927,3 +927,16 @@ def test_purge_of_a_base_channel_refuses_while_suffixed_ones_share_it(tmp_path):
         remove_channel(seq, "velodyne", data=True)
     assert (d / "000000_intensity.npy").exists()
     assert "velodyne" in read_config(seq)["channels"]
+
+
+def test_root_with_stray_folder_of_files_stays_a_root(tmp_path):
+    """Review 2026-12-09 (core-datasets#7): a folder of files beside the
+    sequences does not turn the root into a sequence nor write a channels.yaml."""
+    root = tmp_path / "root"
+    _make_sequence(root / "seq_a", n_lidar=3)
+    _make_sequence(root / "seq_b", n_lidar=2)
+    (root / "calib").mkdir()
+    np.save(root / "calib" / "K.npy", np.eye(3))
+    ds = RawDataset(root)
+    assert len(ds.sequences) == 2
+    assert not (root / CONFIG_DIR / "channels.yaml").exists()
