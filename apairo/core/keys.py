@@ -178,12 +178,12 @@ def epoch_unit(value: float | str) -> tuple[int, str | None]:
     nanoseconds, 16 microseconds, 13 milliseconds, 10 seconds -- or ``None``
     below a seconds epoch (an index, a relative time)."""
     n = len(value) if isinstance(value, str) else len(str(int(abs(value))))
-    if n >= 18:
+    if n >= 19:
         return n, "ns"
-    if n >= 15:
+    if n >= 16:
         return n, "us"
-    if n >= 12:
+    if n >= 13:
         return n, "ms"
-    if n >= 9:
+    if n >= 10:
         return n, "s"
     return n, None
