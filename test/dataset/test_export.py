@@ -312,3 +312,42 @@ def test_export_refuses_a_destination_that_overlaps_the_source(root, where):
         ds.export(dest, overwrite=True)
     after = sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file())
     assert after == before  # nothing of the source was removed
+
+
+def test_writing_into_a_linked_export_leaves_the_source_alone(root, tmp_path):
+    """Review 2026-12-09: ChannelWriter on an ``export(link=True)`` copy must not
+    write through the hardlinks into the source frames and timestamps.txt."""
+    from apairo.writer import ChannelWriter
+
+    dest = tmp_path / "copy"
+    RawDataset(root, keys=["lidar"]).export(dest, link=True)
+    src = root / "seq_a" / "lidar"
+    before = (src / "000001.npy").read_bytes()
+    before_ts = (src / "timestamps.txt").read_text()
+    with ChannelWriter(dest / "seq_a", "lidar") as w:
+        w.add(np.zeros((4, 3), "f4"), stem="000001", timestamp=0.5)
+        w.add(np.zeros((4, 3), "f4"), stem="000003", timestamp=2.0)
+    assert (src / "000001.npy").read_bytes() == before
+    assert (src / "timestamps.txt").read_text() == before_ts
+    assert len(RawDataset(root, keys=["lidar"])) == 5
+    assert len(RawDataset(dest, keys=["lidar"])) == 6
+
+
+def test_export_link_hardlinks_the_target_of_a_symlinked_frame(tmp_path):
+    """Review 2026-12-09: with link=True a symlinked frame is hardlinked to its
+    target, not reproduced as a symlink that dangles or points out of the export."""
+    import os
+
+    seq = tmp_path / "src" / "seq0"
+    _make_seq(seq, 2)
+    outside = tmp_path / "frames_elsewhere"
+    outside.mkdir()
+    np.save(outside / "x.npy", np.ones((4, 3), "f4"))
+    (seq / "lidar" / "000001.npy").unlink()
+    os.symlink(os.path.relpath(outside / "x.npy", seq / "lidar"), seq / "lidar" / "000001.npy")
+    dest = tmp_path / "copy"
+    RawDataset(tmp_path / "src", keys=["lidar"]).export(dest, link=True)
+    frame = dest / "seq0" / "lidar" / "000001.npy"
+    assert not frame.is_symlink()
+    assert np.load(frame).shape == (4, 3)
+    assert len(RawDataset(dest, keys=["lidar"])) == 2

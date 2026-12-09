@@ -238,8 +238,10 @@ def _link_or_copy(src: str, dst: str) -> None:
 
     Hardlinks share inodes, so exported frames are near-free and immutable-safe;
     editing a linked file in place would touch the source, but apairo frames are
-    write-once."""
+    write-once (:class:`~apairo.writer.ChannelWriter` replaces a shared file
+    instead of rewriting it). A symbolic link is followed to its target, as the
+    copy does, so the export never holds a link that dangles or leaves it."""
     try:
-        os.link(src, dst)
+        os.link(os.path.realpath(src), dst)
     except OSError:
         shutil.copy2(src, dst)
