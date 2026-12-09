@@ -300,7 +300,9 @@ class PCDLoader(AbstractLoader):
             self.files = list(files)
         else:
             self.files = frame_order(
-                f for f in os.listdir(directory) if f.lower().endswith(".pcd")
+                f
+                for f in os.listdir(directory)
+                if f.lower().endswith(".pcd") and not f.startswith(".")
             )
         if not self.files:
             raise FileNotFoundError(f"No .pcd frames found in {directory}")
