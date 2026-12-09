@@ -221,3 +221,18 @@ def test_registered_in_both_registries(tmp_path):
     np.testing.assert_allclose(
         DERIVED_LOADERS["pcd"](path), np.array(ROWS, dtype=np.float32)
     )
+
+
+def test_empty_ascii_pcd_reads_without_warning(tmp_path):
+    """Review 2026-12-09: a valid ascii PCD with 0 points emits no warning."""
+    import warnings
+
+    hdr = (
+        "VERSION .7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\n"
+        "WIDTH 0\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS 0\nDATA ascii\n"
+    )
+    path = tmp_path / "empty.pcd"
+    path.write_text(hdr)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert read_pcd(str(path)).shape == (0, 3)
