@@ -743,3 +743,134 @@ def test_root_of_declared_only_sequences(tmp_path):
     ds = RawDataset(root, keys=["rows"])
     assert ds.sequence_ids == ["demo_a", "demo_b"]
     assert len(ds) == 6
+
+
+# ── roots: indexing, calibration, manifest, declared containers ──────────────
+# (Review 2026-12-09)
+
+
+def _two_seq_root(tmp_path, lengths=(5, 5)):
+    root = tmp_path / "root"
+    for n, (name, base) in zip(lengths, (("s1", 100), ("s2", 200)), strict=True):
+        _make_npys_channel(
+            root / name,
+            "lidar",
+            [np.array([base + i]) for i in range(n)],
+            np.arange(n) * 0.1,
+        )
+    return root
+
+
+def test_root_sequence_tuple_index_is_local_to_the_sequence(tmp_path):
+    """ds['s2', i] is frame i of s2, as ds.sequence('s2')[i]; negative counts
+    from its end. Review 2026-12-09 (CORE-14)."""
+    ds = RawDataset(_two_seq_root(tmp_path, (3, 5)))
+    assert ds["s2", 3].data["lidar"].tolist() == [203]
+    assert ds["s2", -1].data["lidar"].tolist() == [204]
+    assert ds["s1", 1].data["lidar"].tolist() == [101]
+    with pytest.raises(IndexError):
+        ds["s1", 3]
+
+
+def _tf(x):
+    m = np.eye(4)
+    m[0, 3] = x
+    return m
+
+
+def test_root_calibration_reads_root_file_and_warns_on_conflict(tmp_path):
+    """A calibration.yaml at the root is read; an edge that differs between
+    sequences warns instead of the last one silently winning. Review 2026-12-09
+    (CORE-17)."""
+    from apairo.core.config import register_static_transform
+
+    root = _two_seq_root(tmp_path)
+    register_static_transform(root / "s1", "base_link", "lidar", _tf(1.0))
+    register_static_transform(root / "s2", "base_link", "lidar", _tf(2.0))
+    register_static_transform(root, "base_link", "camera", _tf(5.0))
+    ds = RawDataset(root)
+    with pytest.warns(UserWarning, match="base_link_to_lidar"):
+        cal = ds.calibration
+    assert "base_link_to_camera" in cal
+    assert ds.sequence_ids == ["s1", "s2"]
+    assert ds.sequences[0].calibration.get_tf("lidar", "base_link")[0, 3] == 1.0
+
+
+def test_sequence_added_after_the_manifest_is_loaded_with_a_warning(tmp_path):
+    """A sequence on disk but absent from dataset.yaml is not dropped silently.
+    Review 2026-12-09 (CORE-22)."""
+    root = _two_seq_root(tmp_path)
+    RawDataset.init(root)
+    _make_npys_channel(
+        root / "s3",
+        "lidar",
+        [np.array([300 + i]) for i in range(4)],
+        np.arange(4) * 0.1,
+    )
+    with pytest.warns(UserWarning, match="s3"):
+        ds = RawDataset(root)
+    assert ds.sequence_ids == ["s1", "s2", "s3"]
+    assert len(ds) == 14
+
+
+def test_init_again_keeps_the_manifest_name(tmp_path, monkeypatch):
+    """Re-running init without a name keeps the manifest's name, and from the
+    root ('.') defaults to the directory name. Review 2026-12-09 (CORE-03)."""
+    root = _two_seq_root(tmp_path)
+    RawDataset.init(root, name="campaign_7")
+    RawDataset.init(root)
+    assert RawDataset(root).name == "campaign_7"
+    fresh = tmp_path / "other" / "my_data"
+    (tmp_path / "other").mkdir()
+    fresh.mkdir()
+    for n in ("s1", "s2"):
+        _make_npys_channel(fresh / n, "lidar", [np.zeros(1)] * 2, np.arange(2) * 0.1)
+    monkeypatch.chdir(fresh)
+    RawDataset.init(".")
+    assert RawDataset(fresh).name == "my_data"
+
+
+def test_bootstrap_does_not_overwrite_a_config_written_meanwhile(tmp_path):
+    """The bootstrap writes under the lock and re-reads: a channel registered
+    by another process during detection survives. Review 2026-12-09 (CORE-08)."""
+    seq = tmp_path / "seq"
+    _make_npys_channel(seq, "lidar", [np.zeros(2)] * 3, np.arange(3) * 0.1)
+
+    class Slow(RawDataset):
+        def _bootstrap_config(self, d):
+            cfg = super()._bootstrap_config(d)
+            write_config(
+                d,
+                {
+                    "version": 1,
+                    "channels": {
+                        **cfg["channels"],
+                        "ground": {"loader": "npys", "kind": "raw"},
+                    },
+                },
+            )
+            return cfg
+
+    Slow(seq)
+    assert (
+        "ground"
+        in yaml.safe_load((seq / CONFIG_DIR / "channels.yaml").read_text())["channels"]
+    )
+
+
+def test_root_of_declared_containers_loads_every_demonstration(tmp_path):
+    """A root whose demonstrations are bare .h5 folders loads them all with an
+    external declare=, whether or not one was opened alone before. Review
+    2026-12-09 (CORE-35)."""
+    import shutil
+    from pathlib import Path
+
+    mini = next((Path(__file__).parent.parent / "assets/mini_reassemble").glob("*.h5"))
+    demos = tmp_path / "demos"
+    for n in ("demo-a", "demo-b", "demo-c"):
+        (demos / n).mkdir(parents=True)
+        shutil.copy(mini, demos / n / f"{n}.h5")
+    RawDataset(demos / "demo-a", declare="reassemble", keys=["force"])
+    ds = RawDataset(demos, declare="reassemble", keys=["force"])
+    assert ds.sequence_ids == ["demo-a", "demo-b", "demo-c"]
+    assert not (demos / CONFIG_DIR / "channels.yaml").exists()

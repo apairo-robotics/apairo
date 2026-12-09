@@ -7,6 +7,7 @@ from pathlib import Path
 
 from apairo.core.config import (
     config_exists,
+    config_lock,
     read_config,
     write_config,
 )
@@ -382,7 +383,13 @@ class ConfigurableDataset:
         if not config_exists(root_dir):
             config = self._bootstrap_config(root_dir)
             try:
-                write_config(root_dir, config)
+                # Under the lock, and re-checked: a channel registered while the
+                # detection ran (another process) must not be overwritten.
+                with config_lock(root_dir):
+                    if config_exists(root_dir):
+                        config = read_config(root_dir)
+                    else:
+                        write_config(root_dir, config)
             except OSError as exc:
                 logger.warning(
                     "Cannot write the .apairo sidecar in '%s' (%s); using the "

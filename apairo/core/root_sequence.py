@@ -28,6 +28,7 @@ Subclass contract:
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -37,6 +38,7 @@ import numpy as np
 from apairo.core._ops import records
 from apairo.core.abstract_dataset import FrameRef
 from apairo.core.config import Calibration, read_calibration
+from apairo.core.utils.indexing import from_end
 
 if TYPE_CHECKING:
     # For the type checker the mixin sits on AbstractDataset (its real MRO
@@ -120,13 +122,28 @@ class RootSequenceMixin(_MixinBase):
     @property
     def calibration(self) -> Calibration:
         """Static extrinsics from ``.apairo/calibration.yaml`` (e.g. written from
-        ``/tf_static``). On a root, sequences' tables are merged -- each sequence
-        carries its own, so the calibration follows the data, not the root."""
+        ``/tf_static``). On a root, the root's own table (``<root>/.apairo``) is
+        the base and the sequences' tables are merged over it -- each sequence
+        carries its own, so the calibration follows the data, not the root. An
+        edge whose matrix differs between two of them (a sensor remounted
+        between recordings) warns: use ``ds.sequences[i].calibration`` for the
+        frames of one sequence."""
         if not self._is_root:
             return read_calibration(self._sequence_dir)
-        merged = Calibration()
+        merged = read_calibration(self._root_dir)
+        origin = dict.fromkeys(merged, "the root")
         for seq in self._sequences:
             cal = read_calibration(seq._sequence_dir)
+            for edge, matrix in cal.items():
+                if edge in merged and not np.allclose(merged[edge], matrix):
+                    warnings.warn(
+                        f"Calibration edge '{edge}' differs between {origin[edge]} "
+                        f"and sequence '{seq._sequence_dir.name}'; the latter is "
+                        f"returned. Use ds.sequences[i].calibration (or "
+                        f"ds.sequence(id)) for the calibration of one sequence.",
+                        stacklevel=2,
+                    )
+                origin[edge] = f"sequence '{seq._sequence_dir.name}'"
             merged.update(cal)
             merged.cameras.update(cal.cameras)
         return merged
@@ -264,8 +281,15 @@ class RootSequenceMixin(_MixinBase):
     def _load(self, idx):
         if isinstance(idx, tuple):
             seq_id, local_idx = idx
+            # Local to the sequence, like ds.sequence(seq_id)[local_idx]: a
+            # negative index counts from its end, and it is loaded in the
+            # sequence itself, not read as a global index of the root.
             view = self.sequence(seq_id)
-            return self._load(view._indices[local_idx])
+            if local_idx < 0:
+                local_idx = from_end(local_idx, len(view))
+            if not 0 <= local_idx < len(view):
+                raise IndexError(f"Index {local_idx} out of range [0, {len(view)})")
+            return view._parent._load(view._indices[local_idx])
         if not self._is_root:
             return super()._load(idx)
         seq_idx, local_idx = self._locate(idx)
