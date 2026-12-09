@@ -246,6 +246,7 @@ def register_format(fmt: Format | type[Format], *, replace: bool = False) -> For
     name = getattr(fmt, "name", None)
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise ValueError(f"A format needs a plain `name`, got {name!r}.")
+    _register_builtins()  # so a built-in name is known even on the first call
     if name in _FORMATS:
         if name in _BUILTINS:
             raise ValueError(f"'{name}' is a built-in format and cannot be replaced.")
@@ -261,9 +262,7 @@ def _register_builtins() -> None:
         return
     builtins = importlib.import_module("apairo.loader.formats").BUILTIN_FORMATS
     for fmt in builtins:
-        if fmt.name not in _FORMATS:
-            register_format(fmt)
-    # By name, from the list: a format a script registered first stays its own.
+        _FORMATS.setdefault(fmt.name, fmt)
     _BUILTINS = frozenset(fmt.name for fmt in builtins)
 
 

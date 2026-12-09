@@ -113,7 +113,8 @@ camera:
 
 `<sec>` counts as seconds and `<ms>` as milliseconds, so `1581624652_750`
 becomes `1581624652 + 750 * 0.001 = 1581624652.750` regardless of how the
-millisecond field is padded.
+millisecond field is padded. The frames are listed in the same numeric order,
+on every captured group (`100_5` before `100_105`), not by name.
 
 #### `units:` — the readable form of `scale`
 
@@ -252,7 +253,8 @@ KITTI-style `poses.txt`) is not picked up on its own; declare it with
 enumerated and in what order, independently of how the key is computed.
 
 `order: {name: <regex>}` — the files whose stem matches, sorted
-**lexicographically** (which is frame order for zero-padded names).
+**numerically on every captured group** (`<sec>_<ms>` stems sort by seconds,
+then milliseconds, however they are padded); ties fall back to the name.
 
 You rarely set it, because it defaults sensibly:
 
