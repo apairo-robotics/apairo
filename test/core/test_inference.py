@@ -564,3 +564,20 @@ def test_on_ignores_channels_the_chain_does_not_read():
     full = deployed.on(_sync_streams())
     assert _values(full) == _values(restricted) == [2.0 * i for i in range(6)]
     assert "cam" not in full._inner[0].data
+
+
+def test_summary_flags_channels_whose_strategy_on_ignores():
+    """The summary names the channels whose method/tolerance on() ignores.
+
+    Review 2026-12-09, relecture 0.11.1: the restriction was not announced.
+    """
+    ds = _sync_streams().synchronize(
+        reference="lidar", method={"cam": "previous"}, tolerance=0.05
+    )
+    summary = ds.transform(Model(), in_place=False).inference("pred").summary
+    flags = [e for e in summary.flags if e.where == "synchronize"]
+    assert [e.item for e in flags if "on()" in e.reason] == ["cam, pose"]
+    assert "cam, pose" in str(summary)
+    needed_only = _sync_streams(("lidar",)).synchronize(reference="lidar")
+    summary = needed_only.transform(Model(), in_place=False).inference("pred").summary
+    assert not [e for e in summary.flags if "on()" in e.reason]
