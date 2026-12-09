@@ -60,6 +60,11 @@ class _Handle:
             self._pid = os.getpid()
         return self._file
 
+    def close(self) -> None:
+        if self._file is not None and self._pid == os.getpid():
+            self._file.close()
+        self._file = None
+
     def __getstate__(self):  # pickled into DataLoader workers without the handle
         return {"path": self.path, "_file": None, "_pid": None}
 
@@ -80,29 +85,53 @@ class Hdf5ArrayLoader(AbstractLoader):
         self._handle = _Handle(self.path)
         self._video = None
         self._shape: tuple[int, ...]
-        dataset = self._dataset()
+        # Read the metadata and let go of the file: a root of thousands of
+        # recordings must not hold one descriptor each from construction.
+        with self._open_file() as f:
+            if self.array not in f:
+                raise KeyError(f"{self.path.name} has no array '{self.array}'")
+            dataset = f[self.array]
+            ndim, dshape = dataset.ndim, tuple(dataset.shape)
         if decode is not None:
             if decode != "video":
                 raise ValueError(f"decode: only 'video' is known, got {decode!r}")
-            if dataset.ndim != 0:
+            if ndim != 0:
                 raise ValueError(
-                    f"{self.path.name}:{array} is an array of shape {dataset.shape}; "
+                    f"{self.path.name}:{array} is an array of shape {dshape}; "
                     f"decode: video reads one value holding an encoded video."
                 )
-            from apairo.loader.video_loader import VideoReader
-
-            # A bound method, not a lambda: the loader pickles into workers.
-            self._video = VideoReader(self._encoded)
+            self._video = self._make_video()
             self._len = len(self._video)
             self._shape = (self._video.height, self._video.width, 3)
             return
-        if dataset.ndim == 0:
+        if ndim == 0:
             raise ValueError(
                 f"{self.path.name}:{array} is a scalar, not an array of frames; "
                 f"a per-recording value is metadata, not a channel."
             )
-        self._len = int(dataset.shape[0])
-        self._shape = tuple(int(s) for s in dataset.shape[1:])
+        self._len = int(dshape[0])
+        self._shape = tuple(int(s) for s in dshape[1:])
+
+    def _open_file(self):
+        try:
+            import h5py
+        except ImportError as exc:
+            raise ImportError(
+                "an hdf5 channel needs h5py: pip install 'apairo[hdf5]'"
+            ) from exc
+        return h5py.File(self.path, "r")
+
+    def _make_video(self):
+        from apairo.loader.video_loader import VideoReader
+
+        # A bound method, not a lambda: the loader pickles into workers.
+        video = VideoReader(self._encoded)
+        # Indexing opened a container over a copy of the video; drop it, it is
+        # reopened on the first read.
+        video._container.close()
+        video._container = video._stream = video._decoder = None
+        self._handle.close()  # the encoded bytes were read through it
+        return video
 
     def _dataset(self, path: str | None = None):
         f = self._handle()
@@ -129,7 +158,13 @@ class Hdf5ArrayLoader(AbstractLoader):
 
     def read(self, path: str) -> np.ndarray:
         """A whole array of the same file (a clock, an index)."""
-        return np.asarray(self._dataset(path)[()])
+        if self._handle._file is not None and self._handle._pid == os.getpid():
+            return np.asarray(self._dataset(path)[()])
+        # Not in use for frames yet: read through a short-lived handle.
+        with self._open_file() as f:
+            if path not in f:
+                raise KeyError(f"{self.path.name} has no array '{path}'")
+            return np.asarray(f[path][()])
 
     @property
     def shape(self) -> tuple[int, ...]:
