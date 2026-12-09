@@ -170,3 +170,77 @@ def test_avi_with_bframes_is_refused(tmp_path):
             out.mux(packet)
     with pytest.raises(ValueError, match="B-frames"):
         VideoReader(path)
+
+
+def test_mp4_cut_without_reencoding_skips_the_discarded_preroll(tmp_path):
+    """Review 2026-12-09: the pre-roll packets hidden by an edit list are not frames."""
+    import shutil
+    import subprocess
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is not installed")
+    src, cut = tmp_path / "in.mp4", tmp_path / "cut.mp4"
+    with av.open(str(src), "w") as out:
+        stream = out.add_stream("libx264", rate=10)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        stream.codec_context.gop_size = 10
+        stream.options = {"crf": "10", "bf": "0"}
+        for i in range(40):
+            img = np.full((48, 64, 3), 5 * i, np.uint8)
+            for packet in stream.encode(
+                av.VideoFrame.from_ndarray(img, format="rgb24")
+            ):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y", "-ss", "1.25", "-i", str(src)]
+        + ["-c", "copy", str(cut)],
+        check=True,
+    )
+    reference = _sequential(cut)
+    reader = VideoReader(cut)
+    assert len(reader) == len(reference)
+    assert reader.pts[0] >= 0
+    for i in (0, 1, len(reference) - 1):
+        np.testing.assert_array_equal(reader[i], reference[i])
+
+
+def test_reader_reads_from_several_threads(video_dir):
+    """Review 2026-12-09: one decoder and cursor are shared, so reads are serialized."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    reference = _sequential(video_dir / "camera.mp4")
+    reader = VideoReader(video_dir / "camera.mp4")
+    order = np.random.default_rng(0).integers(0, N, 300).tolist()
+    with ThreadPoolExecutor(4) as pool:
+        frames = list(pool.map(reader.__getitem__, order))
+    for i, frame in zip(order, frames, strict=True):
+        np.testing.assert_array_equal(frame, reference[i])
+
+
+def test_forked_child_keeps_the_inherited_container_alive(video_dir):
+    """Review 2026-12-09: freeing the parent's container in a forked child hangs it."""
+    import multiprocessing as mp
+    import os
+
+    if not hasattr(os, "fork"):
+        pytest.skip("needs fork")
+    reader = VideoReader(video_dir / "camera.mp4")
+    reader[0]
+    reader[5]  # the parent decodes: its decoder threads exist
+
+    def child(q):
+        reader[3]
+        q.put(True)
+
+    ctx = mp.get_context("fork")
+    q = ctx.Queue()
+    p = ctx.Process(target=child, args=(q,))
+    p.start()
+    p.join(20)
+    hung = p.is_alive()
+    if hung:
+        p.kill()
+    assert not hung, "the forked child hung"
+    assert q.get(timeout=5)
