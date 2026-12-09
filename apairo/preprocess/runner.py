@@ -292,30 +292,32 @@ def _outputs_to_numpy(preprocessor, result) -> dict[str, np.ndarray]:
     return {k: _to_numpy(v) for k, v in as_output_dict(preprocessor, result).items()}
 
 
-def _jsonable(value: Any) -> Any:
-    # An array from get_config() is hashed whole: its str() elides the middle.
-    return value.tolist() if isinstance(value, np.ndarray) else str(value)
-
-
 def _recipe_key(preprocessor, output_format: str | None = None) -> str:
     """A content hash of the preprocessor's *declared* configuration -- the
     identity of what it produces. Only explicit, serializable attributes go in
     (class name, declared I/O, and scalar constructor params -- never code, never
     array-valued attributes), so an identical recipe hits and a declared-param
     change mints a fresh one. A preprocessor with a ``get_config()`` -- what
-    rebuilds it, private parameters included -- is hashed by that instead of
-    its public attributes."""
+    rebuilds it, private parameters included -- is hashed by that, in the form a
+    chain declares it (a function by its path, a set sorted), instead of its
+    public attributes. A value that cannot be declared that way falls back to
+    them."""
+    from apairo.core.chain_io import ChainDeclarationError, _encode
+
     scalar = (int, float, str, bool, type(None))
+    params: Any = None
     get_config = getattr(preprocessor, "get_config", None)
-    params = (
-        get_config()
-        if callable(get_config)
-        else {
+    if callable(get_config):
+        try:
+            params = _encode(get_config(), "get_config()")
+        except ChainDeclarationError:
+            params = None
+    if params is None:
+        params = {
             k: v
             for k, v in sorted(vars(preprocessor).items())
             if not k.startswith("_") and isinstance(v, scalar)
         }
-    )
     spec = {
         "class": type(preprocessor).__qualname__,
         "input_keys": list(preprocessor.input_keys),
@@ -327,7 +329,7 @@ def _recipe_key(preprocessor, output_format: str | None = None) -> str:
         "sources": list(preprocessor.sources or []),
         "params": params,
     }
-    blob = json.dumps(spec, sort_keys=True, default=_jsonable)
+    blob = json.dumps(spec, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
@@ -528,7 +530,7 @@ def run(
                 raise FileExistsError(
                     f"Output '{key}' is being written by a run in progress "
                     f"({directory}). Wait for it to finish, or choose another "
-                    f"output_key."
+                    f"output_key. If that run is gone, delete {marker}."
                 )
             logger.info(
                 "Removing the incomplete output '%s' of an interrupted run (%s).",
@@ -650,7 +652,10 @@ def run(
 def _run_is_alive(marker: Path) -> bool:
     """Whether the run that wrote *marker* is still going: it ran on this host,
     and its process exists. A marker without a readable owner, or from another
-    host, cannot be told from a leftover, and is taken for one."""
+    host, cannot be told from a leftover, and is taken for one. Nor can any
+    marker on Windows, where ``os.kill(pid, 0)`` is a Ctrl+C, not a probe."""
+    if os.name == "nt":
+        return False
     try:
         host, pid = marker.read_text().split()[:2]
         if host != socket.gethostname() or int(pid) == os.getpid():
