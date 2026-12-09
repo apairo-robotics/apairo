@@ -144,3 +144,41 @@ def test_root_merges_intrinsics_across_sequences(tmp_path):
         register_intrinsics(tmp_path / seq, cam, K=np.eye(3))
     ds = RawDataset(tmp_path)
     assert set(ds.calibration.cameras) == {"cam_a", "cam_b"}
+
+
+def test_calibration_fields_win_over_the_entry_name(tmp_path):
+    """Review 2026-12-09: an entry's parent/child fields name its edge, not the
+    key; `apairo check` reports a name that contradicts them."""
+    import yaml
+
+    from apairo.core.config import read_calibration, verify_calibration
+
+    (tmp_path / ".apairo").mkdir()
+    T = np.eye(4)
+    T[0, 3] = 1.0  # p_base_link = T @ p_lidar
+    path = tmp_path / ".apairo" / "calibration.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "transforms": {
+                    "lidar_to_base_link": {
+                        "parent": "base_link",
+                        "child": "lidar",
+                        "matrix": T.tolist(),
+                    },
+                    "velodyne_extrinsics": {
+                        "parent": "base_link",
+                        "child": "velodyne",
+                        "matrix": T.tolist(),
+                    },
+                },
+            }
+        )
+    )
+    cal = read_calibration(tmp_path)
+    assert cal.get_tf("lidar", "base_link")[0, 3] == pytest.approx(1.0)
+    assert cal.get_tf("velodyne", "base_link")[0, 3] == pytest.approx(1.0)
+    issues = verify_calibration(tmp_path)
+    assert any("lidar_to_base_link" in i and "base_link_to_lidar" in i for i in issues)
+    assert any("velodyne_extrinsics" in i for i in issues)
