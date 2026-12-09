@@ -599,3 +599,24 @@ def test_suffixed_variants_are_found_under_every_extension(tmp_path, plugins):
     ds = RawDataset(seq)
     assert len(ds.loaders["lidar_ground"]) == 3
     np.testing.assert_allclose(ds.loaders["lidar_ground"][2], [[2.0, 1.0, 0.0]])
+
+
+def test_a_builtin_cannot_be_replaced_before_the_first_lookup():
+    """Review 2026-12-09: register_format refuses a built-in name even when it
+    is the first call of the process, before any format lookup."""
+    import subprocess
+    import sys
+
+    code = (
+        "from apairo.core.formats import Format, register_format\n"
+        "from apairo.loader.npy_loader import NPYLoader\n"
+        "class S(Format):\n"
+        "    name = 'npy'; loader = NPYLoader\n"
+        "    extensions = frozenset({'.npy'}); per_frame = False\n"
+        "try:\n    register_format(S)\nexcept ValueError as e:\n"
+        "    print('refused' if 'built-in' in str(e) else 'other')\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == "refused"
