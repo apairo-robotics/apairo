@@ -957,6 +957,19 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
                 raise ValueError(
                     f"channel '{channel}': suffix {suffix!r} is not a plain name."
                 )
+        sharing = [
+            name
+            for name in channel_dependents(channels, channel)
+            if not suffix and channels[name].get("directory") == (directory or channel)
+        ]
+        if sharing:
+            raise ValueError(
+                f"Cannot delete the data of '{channel}': its directory is also "
+                f"the storage of {', '.join(sorted(sharing))}. Remove "
+                f"{'that channel' if len(sharing) == 1 else 'those channels'} "
+                f"first (`apairo channel remove <name> --purge`), or drop "
+                f"'{channel}' without --purge to keep the files."
+            )
     channels.pop(channel)
     write_config(root_dir, config)
     if data:
@@ -965,10 +978,20 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
         if directory and suffix:
             # A suffixed sub-channel shares its directory with another channel
             # (e.g. velodyne_0_intensity <- velodyne_0/*_intensity.npy) -- only
-            # its own files are removed, never the shared directory.
+            # the files the loader attributes to it are removed (not a sibling
+            # whose suffix merely ends the same way), never the directory.
             if target.is_dir():
+                from apairo.core.naming import frame_stem_is_valid
+
+                tail = f"_{suffix}"
                 for f in target.iterdir():
-                    if f.is_file() and f.stem.endswith(f"_{suffix}"):
+                    # <frame stem>_<suffix>: a frame stem holds no '_', so a
+                    # sibling variant (raw_intensity) is not this channel's.
+                    if (
+                        f.is_file()
+                        and f.stem.endswith(tail)
+                        and frame_stem_is_valid(f.stem[: -len(tail)])
+                    ):
                         f.unlink()
         elif target.is_dir() and target != root_dir.resolve():
             shutil.rmtree(target)
@@ -977,17 +1000,30 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
 
 def channel_dependents(channels: dict, channel: str) -> list[str]:
     """Channels that reference *channel* -- borrowing its clock
-    (``timestamps_from``) or naming it as a derivation ``source``.
+    (``timestamps_from``), naming it as a derivation ``source``, or storing
+    its suffixed files in its directory.
 
     Removing *channel* leaves these dangling (``verify_config`` would flag them),
     so callers can warn first. Takes the ``channels`` mapping (not a path) so a
     root-aware caller can reuse a single read."""
+    own = channels.get(channel)
+    own = own if isinstance(own, dict) else {}
+    own_dir = own.get("directory") or channel
     out = []
     for name, meta in channels.items():
         if name == channel or not isinstance(meta, dict):
             continue
-        if meta.get("timestamps_from") == channel or channel in (
-            meta.get("sources") or []
+        # A suffixed sub-channel lives in its base channel's directory: purging
+        # the base would take its files too.
+        shares = (
+            not own.get("suffix")
+            and meta.get("suffix")
+            and meta.get("directory") == own_dir
+        )
+        if (
+            meta.get("timestamps_from") == channel
+            or channel in (meta.get("sources") or [])
+            or shares
         ):
             out.append(name)
     return out

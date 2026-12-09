@@ -24,10 +24,16 @@ from apairo.core.config import (
     CALIBRATION_FILE,
     CONFIG_DIR,
     config_exists,
+    declaration_exists,
+    declaration_path,
+    inherited_declaration,
+    merge_declared_channels,
     read_config,
+    read_declaration,
     safe_config_name,
     write_config,
 )
+from apairo.core.formats import get_format
 
 
 def export_dataset(
@@ -77,7 +83,9 @@ def export_dataset(
     # 2. Whole sequences x whole channels only. Rebuild the canonical structural
     #    subset and require the view to match it frame for frame -- any
     #    frame-level filtering fails here rather than silently copying wrong data.
-    canonical = RawDataset(root, keys=keys)
+    declare = getattr(src, "_declare", None)
+    declare_base = getattr(src, "_declare_base", None)
+    canonical = RawDataset(root, keys=keys, declare=declare, declare_base=declare_base)
     canonical_view = canonical.filter_sequences(seq_ids) if src._is_root else canonical
     if len(canonical_view) != len(view):
         raise ValueError(
@@ -121,7 +129,14 @@ def export_dataset(
     )
     selected = set(keys)
     for seq_id in seq_ids:
-        _export_sequence(src_seq_dirs[seq_id], dest / seq_id, selected, link=link)
+        _export_sequence(
+            src_seq_dirs[seq_id],
+            dest / seq_id,
+            selected,
+            link=link,
+            declare=declare,
+            declare_base=declare_base,
+        )
 
     # 5. Root manifest (always a root output, even for a single sequence).
     name = getattr(src, "name", None) if src._is_root else None
@@ -129,16 +144,47 @@ def export_dataset(
     return dest
 
 
-def _export_sequence(
-    src_seq: Path, dst_seq: Path, selected_public: set[str], *, link: bool
-) -> None:
-    """Copy the *selected* channels of one sequence and write its channels.yaml."""
-    if not config_exists(src_seq):
-        raise FileNotFoundError(
-            f"Source sequence '{src_seq}' has no .apairo/channels.yaml. "
-            f"Run `apairo init` on the source first."
+def _effective_channels(
+    src_seq: Path, declare: Path | None, declare_base: Path | None
+) -> dict:
+    """The channels of *src_seq* as the dataset reads them: ``channels.yaml``
+    overlaid by the root's, the sequence's and the external declaration, least
+    specific first -- the same order the loader applies."""
+    channels = (
+        read_config(src_seq).get("channels", {}) if config_exists(src_seq) else {}
+    )
+    base = declare_base or inherited_declaration(src_seq)
+    if base is not None:
+        channels = merge_declared_channels(channels, read_declaration(base))
+    if declaration_exists(src_seq):
+        channels = merge_declared_channels(
+            channels, read_declaration(declaration_path(src_seq))
         )
-    channels = read_config(src_seq).get("channels", {})
+    if declare is not None:
+        channels = merge_declared_channels(channels, read_declaration(declare))
+    return channels
+
+
+def _export_sequence(
+    src_seq: Path,
+    dst_seq: Path,
+    selected_public: set[str],
+    *,
+    link: bool,
+    declare: Path | None = None,
+    declare_base: Path | None = None,
+) -> None:
+    """Copy the *selected* channels of one sequence and write its channels.yaml.
+
+    What a declaration (``apairo.yaml``, ``declare=``) says about a channel --
+    alias, latency, clock, fields -- is folded into the copy's ``channels.yaml``,
+    so the copy reads the same without the declaration."""
+    channels = _effective_channels(src_seq, declare, declare_base)
+    if not channels:
+        raise FileNotFoundError(
+            f"Source sequence '{src_seq}' has no .apairo/channels.yaml and no "
+            f"declaration. Run `apairo init` on the source first."
+        )
     # A channel is kept when its REAL directory name OR its alias was selected --
     # the request may name either (the alias request language), so matching only
     # the public/alias name would silently drop a channel opened by its real name.
@@ -156,15 +202,18 @@ def _export_sequence(
     dst_seq.mkdir(parents=True, exist_ok=True)
     # One physical directory may back several channels (a base npys channel and
     # its suffixed sub-channels); copy each unique directory once, whole.
-    for directory in sorted(
-        {
-            safe_config_name(
-                meta.get("directory", real), label=f"channel '{real}' directory"
-            )
-            for real, meta in keep.items()
-        }
-    ):
-        _copy_tree(src_seq / directory, dst_seq / directory, link=link)
+    copied: set[str] = set()
+    for real, meta in keep.items():
+        directory = safe_config_name(
+            meta.get("directory", real), label=f"channel '{real}' directory"
+        )
+        if directory in (".", ""):
+            # A container channel (hdf5, zarr) lives beside the other channels,
+            # in the sequence directory itself: copy its file, not the sequence.
+            _copy_container(src_seq, dst_seq, real, meta, link=link)
+        elif directory not in copied:
+            copied.add(directory)
+            _copy_tree(src_seq / directory, dst_seq / directory, link=link)
 
     new_channels: dict = {}
     for real, meta in keep.items():
@@ -222,6 +271,26 @@ def _ensure_own_timestamps(
             _copy_file(src_ts, dst_ts, link=link)
 
 
+def _copy_container(
+    src_seq: Path, dst_seq: Path, real: str, meta: dict, *, link: bool
+) -> None:
+    """Copy the file(s) a ``directory: "."`` channel reads: its ``array_file``,
+    else every data file its format finds in the sequence directory."""
+    pattern = meta.get("array_file")
+    if pattern:
+        files = [p for p in sorted(src_seq.glob(pattern)) if p.is_file()]
+    else:
+        files = list(get_format(meta["loader"]).data_files(src_seq))
+    if not files:
+        raise FileNotFoundError(
+            f"Channel '{real}': no data file found in {src_seq}"
+            + (f" matching '{pattern}'." if pattern else ".")
+        )
+    for f in files:
+        if not (dst_seq / f.name).exists():
+            _copy_file(f, dst_seq / f.name, link=link)
+
+
 def _copy_tree(src_dir: Path, dst_dir: Path, *, link: bool) -> None:
     if not src_dir.is_dir():
         raise FileNotFoundError(f"Channel directory not found: {src_dir}")
@@ -238,8 +307,10 @@ def _link_or_copy(src: str, dst: str) -> None:
 
     Hardlinks share inodes, so exported frames are near-free and immutable-safe;
     editing a linked file in place would touch the source, but apairo frames are
-    write-once."""
+    write-once (:class:`~apairo.writer.ChannelWriter` replaces a shared file
+    instead of rewriting it). A symbolic link is followed to its target, as the
+    copy does, so the export never holds a link that dangles or leaves it."""
     try:
-        os.link(src, dst)
+        os.link(os.path.realpath(src), dst)
     except OSError:
         shutil.copy2(src, dst)

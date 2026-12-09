@@ -473,7 +473,6 @@ def _build_profiled_status(path: Path, cls) -> dict:
     runs its generic per-directory census on those resolved paths.  Neither side
     re-derives the other's job (mapping vs counting)."""
     inv = cls.inventory(path)
-    prefix = Path(*inv["layout"]["fixed"]) if inv["layout"]["fixed"] else Path()
     sequences = inv["sequences"]
     raw_channels = inv["raw"]["channels"]
 
@@ -481,16 +480,18 @@ def _build_profiled_status(path: Path, cls) -> dict:
     preprocess = {k: v.get("loader", "?") for k, v in inv["preprocess"].items()}
 
     # Census (frames) over the resolved per-sequence directories.
-    def _chan_dir(seq: str, subdir: str) -> Path:
-        return path / prefix / seq / subdir
+    def _count(seq: str, subdir: str) -> int:
+        return sum(
+            _count_files(d) for d in cls.sequence_channel_dirs(path, seq, subdir)
+        )
 
     events = 0
     for seq in sequences:
         for c in raw_channels.values():
             if c["present"] and not c["sequence_file"]:
-                events += _count_files(_chan_dir(seq, c["dir"]))
+                events += _count(seq, c["dir"])
         for key in inv["preprocess"]:
-            events += _count_files(_chan_dir(seq, key))
+            events += _count(seq, key)
 
     issues = [
         f"raw channel '{k}' declared in {cls.__name__} profile but not found on disk"
@@ -523,8 +524,10 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
     inv = cls.inventory(path)
     if seq_id not in inv["sequences"]:
         return None
-    prefix = Path(*inv["layout"]["fixed"]) if inv["layout"]["fixed"] else Path()
-    seq_base = path / prefix / seq_id
+
+    def _chan_dir(subdir: str) -> Path:
+        found = cls.sequence_channel_dirs(path, seq_id, subdir)
+        return found[0] if found else path / seq_id / subdir
 
     channels: dict = {}
     present = [k for k, c in inv["raw"]["channels"].items() if c["present"]]
@@ -542,7 +545,7 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
         if loader is None:
             if not c["sequence_file"]:
                 channels[key] = _channel_detail_dir(
-                    seq_base / c["dir"], {"loader": c["loader"], "kind": "raw"}
+                    _chan_dir(c["dir"]), {"loader": c["loader"], "kind": "raw"}
                 )
             continue
         first = np.asarray(loader[0]) if len(loader) else None
@@ -560,7 +563,7 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
         }
     for key, meta in inv["preprocess"].items():
         channels[key] = _channel_detail_dir(
-            seq_base / key, {**meta, "kind": "preprocess"}
+            _chan_dir(key), {**meta, "kind": "preprocess"}
         )
 
     starts = [c["span"][0] for c in channels.values() if c["span"]]
@@ -1035,6 +1038,22 @@ def _declare_key_hint(channel_dir: Path, fmt: Format) -> str | None:
             "    # key: {name: '<regex, one capture group>'}"
             "   # no timestamps.txt -- declare the clock"
         )
+    # <sec>.<fraction> (or <sec>_<fraction>): the last digit run is the
+    # fraction, not an epoch. Two groups combine as float("<sec>.<fraction>"),
+    # whatever the width of the fraction.
+    two = re.search(r"(\d+)[._](\d+)(\D*)$", stems[0])
+    if two is not None and two.start(2) == m.start(1):
+        pattern = "(\\d+)[._](\\d+)" + re.escape(m.group(2)) + "$"
+        n, unit = epoch_unit(two.group(1))
+        if unit is None:
+            return (
+                f"    # key: {{name: '{pattern}'}}"
+                "   # two digit runs per stem -- check how they combine"
+            )
+        return (
+            f"    key: {{name: '{pattern}'}}"
+            f"   # <sec>.<fraction> stems, {n}-digit seconds -- verify"
+        )
     n, unit = epoch_unit(m.group(1))
     pattern = "(\\d+)" + re.escape(m.group(2)) + "$"
     if unit is None:
@@ -1201,7 +1220,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         print(f"Not a directory: {src}", file=sys.stderr)
         return 2
     try:
-        ds: Any = RawDataset(src, keys=args.keys) if args.keys else RawDataset(src)
+        ds: Any = RawDataset(src, keys=args.keys or None, declare=args.declare)
         if args.sequences:
             ds = ds.filter_sequences(args.sequences)
         out = ds.export(args.dest, overwrite=args.overwrite, link=args.link)
@@ -1340,7 +1359,7 @@ def cmd_channel_remove(args: argparse.Namespace) -> int:
     if dependents:
         print(
             f"warning: '{args.channel}' is still referenced by "
-            f"{', '.join(sorted(dependents))} (timestamps_from/sources).",
+            f"{', '.join(sorted(dependents))} (timestamps_from/sources/shared directory).",
             file=sys.stderr,
         )
     if is_raw:
@@ -1600,6 +1619,13 @@ def _build_parser(plugin_names) -> argparse.ArgumentParser:
         nargs="+",
         metavar="CHANNEL",
         help="channels to include (default: all)",
+    )
+    p_export.add_argument(
+        "--declare",
+        metavar="FILE|NAME",
+        help="read the dataset through this external declaration -- a file, or "
+        "the name of one that ships with apairo; it is folded into the copy's "
+        "channels.yaml (the in-tree apairo.yaml is always read)",
     )
     p_export.add_argument(
         "--sequences",

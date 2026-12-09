@@ -192,3 +192,17 @@ def test_a_split_it_does_not_declare_is_refused(tmp_path):
     (tmp_path / "sequences" / "00" / "velodyne").mkdir(parents=True)
     with pytest.raises(ValueError, match="declares no splits.*sequences="):
         SemanticKittiDataset(tmp_path, keys=["lidar"], split="train")
+
+
+def test_a_times_file_of_the_wrong_length_is_refused(tmp_path):
+    """Review 2026-12-09: times.txt holds one row per frame on disk; with a scan
+    missing, rows would shift onto later frames, so loading refuses."""
+    seq = tmp_path / "sequences" / "00"
+    (seq / "velodyne").mkdir(parents=True)
+    (seq / "labels").mkdir()
+    for i in (0, 1, 3, 4):
+        _make_bin(seq / "velodyne" / f"{i:06d}.bin")
+        _make_label(seq / "labels" / f"{i:06d}.label")
+    np.savetxt(seq / "times.txt", np.arange(5) * 0.1)
+    with pytest.raises(ValueError, match=r"times.txt.*5 row.*4 frame"):
+        SemanticKittiDataset(tmp_path)
