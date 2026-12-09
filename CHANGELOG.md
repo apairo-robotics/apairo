@@ -27,6 +27,122 @@ All notable changes to apairo are documented here. The format is based on
   pointed at 0.2, the release before the correctness audit of the
   preprocessors.
 
+Wrong data returned without an error, and data lost on disk, found by the
+review of 2026-12-09; each has a test built from its reproduction:
+
+- `ds["<sequence>", i]` on an asynchronous root returns frame i of that
+  sequence (negative indices count from its end) instead of frame i of the
+  first one.
+- On a root, `ds.calibration` reads `<root>/.apairo/calibration.yaml` and
+  warns when an edge differs between sequences, instead of the last sequence
+  silently winning.
+- `RawDataset(root)` loads sequences present on disk but absent from
+  `dataset.yaml` after the listed ones, with a warning that says to run
+  `apairo init`, instead of ignoring them silently.
+- A root of bare `.h5` demonstrations opens with `declare="reassemble"`: a
+  directory holding the file a declared channel reads (`array_file`) counts as
+  a sequence, so no demonstration is skipped and a first failure no longer
+  freezes the root.
+- Frames named by unpadded integers stay in numeric order for the base channel
+  when suffixed variants (`0_intensity.npy`) share the directory.
+- A `key`/`order` regex on a channel no longer reads the files of the suffixed
+  sub-channels that share its directory.
+- `key: {file: ..., units: [ns]}` (or a one-entry `scale`) now folds the
+  sidecar to seconds instead of ignoring it; `verify_declaration` checks the
+  entry.
+- Integer nanosecond/microsecond/millisecond keys are converted with one
+  rounding (`int / 10**k`), so tolerance-0 matches against a clock written as
+  `ns / 1e9` are no longer lost.
+- calibration.yaml entries are read by their `parent`/`child` fields, not
+  their name; `apairo check` reports a name that contradicts the fields and a
+  bare matrix not named `<parent>_to_<child>`.
+- A channel whose declared `directory:` does not exist is now missing
+  (KeyError when requested) instead of silently reading the folder that bears
+  its name.
+- `synchronize()` pairs frames that share a repeated reference stamp row for
+  row (k-th repeat takes the channel's k-th event under that stamp, the last
+  when fewer), instead of serving one frame twice and skipping another;
+  callables are unchanged.
+- `join()` now keeps the parents' frame provenance (`frame_sequence_ids`,
+  `frame_stems`, `frame_channel_ids`, `frame_info`, `root_dir`, from the first
+  parent that exposes them), so `window()` after a join no longer crosses
+  sequence boundaries and `filter_sequences()` works.
+- `window()` no longer reaches across the seam between concatenated recordings
+  that share a sequence id or have none (same-named folders, StreamDataset,
+  `repeat()`): `ConcatDataset` exposes a private per-frame child index that
+  `WindowView` cuts on.
+- `CachedDataset.keys` now come from the parent, not the first sample: an
+  asynchronous cache keeps all its channels and a concat of caches no longer
+  empties events.
+- Steps registered on an `InferenceView` are no longer lost by `on()`,
+  `save()` and a second `inference()`.
+- `inference()` on a root synchronized with `reference=None` keeps each
+  sequence's own reference on the view's data; the frozen reference is used by
+  `on()` only.
+- `save()` keeps the dtype of numpy scalar parameters (np.float64 included),
+  so a reloaded chain computes in the same dtype.
+- `save()` writes the opaque flag of chain nodes, so `on()` still refuses a
+  chain built on a view made directly after `load_chain()`.
+- `inference()` of a `cache()` no longer replays steps added in place to its
+  ancestors after `cache()`.
+- `run_preprocess` checks every frame against the output format, not only the
+  first: a later frame a per-frame format (bin) could not hold was cast or
+  flattened silently, it now raises a `ValueError` that names
+  `output_format=`.
+- Profiled datasets refuse a stacked per-sequence file (`poses.txt`), sidecar
+  clock (`times.txt`) or clock-file set whose row count differs from the
+  frames on disk, and a loaded sequence without the stacked file, instead of
+  silently pairing rows by rank and shifting later frames.
+- Opening a profiled dataset whose sequence name exists under several
+  directories (a GOOSE scene under both `train/` and `val/`) without `split=`
+  now refuses with a message naming the scene and directories, instead of
+  merging them into one sequence or failing on the clock.
+- `apairo declare` on frames named `<sec>.<fraction>.<ext>` (or
+  `<sec>_<fraction>`) now writes a two-group key combining seconds and
+  fraction, instead of an active key that read the fraction as an epoch,
+  reordered the frames and gave wrong timestamps.
+- `export()` / `apairo export` read the dataset through its declaration
+  (`apairo.yaml` of the root or sequence, `declare=`) and fold it into the
+  copy's `channels.yaml`: a declared alias, latency or clock survives, and a
+  container channel (`directory: "."`, hdf5) copies its own file. `apairo
+  export` gains `--declare`.
+- `inventory()` and `apairo status` on a profiled dataset with modality/split
+  layers above the scenes (GOOSE) list the scenes as sequences and count their
+  frames, instead of the `labels`, `lidar` folders and 0 events; `status -s
+  <scene>` works.
+- **video**: an AVI H.264 with B-frames, whose packet timestamps do not match
+  the decoded frames, is now refused with a clear error instead of returning
+  frame i-1 or failing at random access.
+- REASSEMBLE declaration and HDF5 page: the `pose` channel is stored `x y z qw
+  qx qy qz` (scalar first), not `x y z qx qy qz qw`; the page now says to
+  reorder columns 3 to 6 before converting to a rotation.
+- `run_preprocess(overwrite=True)` checks every target before removing any
+  output, drops the `channels.yaml` entry of an output it removed when the run
+  fails, and refuses an output that is also its own input.
+- `run_preprocess` no longer takes the in-progress marker of a run still going
+  on the same host for a leftover: it raises `FileExistsError` instead of
+  deleting and overwriting the output being written.
+- `persist()` no longer loses a view when two are persisted at once, and
+  refuses an unreadable `views.yaml` instead of replacing it: the registry is
+  read, checked and written under the `.apairo` lock.
+- `apairo init` run again without `--name` keeps the manifest's name, and from
+  the root (`.`) defaults to the directory's name instead of an empty one.
+- Opening a sequence with no `.apairo` writes the bootstrapped config under
+  the lock and re-reads it first, so a channel registered meanwhile by another
+  process is no longer wiped.
+- `apairo channel remove --purge` (and `remove_channel(data=True)`) no longer
+  deletes files the channel does not own: a suffixed sub-channel purge spares
+  a sibling whose suffix ends the same way (`raw_intensity` when removing
+  `intensity`), and purging a base channel refuses, naming the suffixed sub-
+  channels that share its directory (`channel_dependents` now lists them, so
+  the CLI warns first).
+- `ChannelWriter` resumed on an `export(link=True)` copy no longer writes
+  through the hardlinks into the source: a shared frame is replaced rather
+  than rewritten, and `timestamps.txt` is swapped in from a temporary file.
+- `export(link=True)` hardlinks the target of a symbolic-link frame instead of
+  reproducing the link, so the export never holds a link that dangles or
+  points out of it.
+
 ## [0.11.0] - 2026-11-11
 
 ### Added
