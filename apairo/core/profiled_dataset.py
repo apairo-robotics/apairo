@@ -588,12 +588,17 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         modality directories (per-frame channels) or the per-sequence stacked
         files (sequence-file channels). Profile geometry only -- safe on a
         partially-built instance."""
-        spec = self._modalities[key]
-        mapped = self._mapped_name(key)
         fixed_parts = _fixed_layer_parts(self._layers)
         base = self._root / Path(*fixed_parts) if fixed_parts else self._root
         if not base.is_dir():
             return []
+        spec = self._modalities.get(key)
+        if spec is None:
+            # A preprocessed channel: its data sits in directories named after it.
+            return sorted(
+                (d for d in base.glob(f"**/{key}") if d.is_dir()), key=_natural_key
+            )
+        mapped = self._mapped_name(key)
         if spec.is_sequence_file:
             return sorted(base.glob(f"**/{mapped}{spec.ext}"), key=_natural_key)
         return sorted(
@@ -765,12 +770,14 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         # per-frame one file by file; a stacked one -- one array per sequence,
         # row per frame -- deferred until the frame order is known.
         stacked_derived: dict[str, Format] = {}
+        self._derived_formats: dict[str, Format] = {}
         for key in derived_keys:
             fmt = get_format(channels[key]["loader"])
             if not fmt.per_frame:
                 stacked_derived[key] = fmt
                 continue
             paths = self._discover_derived(key, fmt)
+            self._derived_formats[key] = fmt
             self._loaders[key] = _FormatFrames(fmt, paths, channels[key])
 
         # If no native key was loaded (e.g. preprocessing a derived channel),
@@ -1298,7 +1305,16 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         if cached is not None:
             return cached
         per_seq: dict[str, list[str]] = {}
-        for f in self._discover_native(self._ref_key, apply_frame_filter=False):
+        if self._ref_key in self._modalities:
+            anchor = self._discover_native(self._ref_key, apply_frame_filter=False)
+        else:
+            # Derived-only opening: the anchor is a preprocessed channel.
+            anchor = self._discover_derived(
+                self._ref_key,
+                self._derived_formats[self._ref_key],
+                apply_frame_filter=False,
+            )
+        for f in anchor:
             per_seq.setdefault(self._seq_root(f).name, []).append(f.stem)
         # Memoized: the anchor glob is construction-fixed, but this is called once
         # per stacked channel and once per clock alignment -- re-globbing the whole
