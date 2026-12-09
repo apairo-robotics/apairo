@@ -20,6 +20,8 @@ import os
 import shutil
 from pathlib import Path
 
+import numpy as np
+
 from apairo.core.config import (
     CALIBRATION_FILE,
     CONFIG_DIR,
@@ -136,6 +138,7 @@ def export_dataset(
             link=link,
             declare=declare,
             declare_base=declare_base,
+            source_root=root,
         )
 
     # 5. Root manifest (always a root output, even for a single sequence).
@@ -173,6 +176,7 @@ def _export_sequence(
     link: bool,
     declare: Path | None = None,
     declare_base: Path | None = None,
+    source_root: Path | None = None,
 ) -> None:
     """Copy the *selected* channels of one sequence and write its channels.yaml.
 
@@ -199,6 +203,8 @@ def _export_sequence(
             f"'{src_seq.name}' (has: {sorted(channels)})."
         )
 
+    if link:
+        _refuse_outside_links(src_seq, keep, (source_root or src_seq).resolve())
     dst_seq.mkdir(parents=True, exist_ok=True)
     # One physical directory may back several channels (a base npys channel and
     # its suffixed sub-channels); copy each unique directory once, whole.
@@ -222,7 +228,9 @@ def _export_sequence(
         # its directory). Drop provenance pointing outside the exported subset so
         # verify_config stays clean; keep it when the referenced channel travels
         # along too.
-        _ensure_own_timestamps(src_seq, dst_seq, real, meta, channels, link=link)
+        _ensure_own_timestamps(
+            src_seq, dst_seq, real, meta, channels, link=link, declare=declare
+        )
         ts_from = entry.get("timestamps_from")
         if ts_from is not None and ts_from not in keep:
             entry.pop("timestamps_from", None)
@@ -252,6 +260,7 @@ def _ensure_own_timestamps(
     all_channels: dict,
     *,
     link: bool,
+    declare: Path | None = None,
 ) -> None:
     """Guarantee the exported channel's directory holds its own timestamps.txt.
 
@@ -269,6 +278,36 @@ def _ensure_own_timestamps(
         if src_ts.exists():
             dst_ts.parent.mkdir(parents=True, exist_ok=True)
             _copy_file(src_ts, dst_ts, link=link)
+        elif ts_from in (declared := _clock_of(src_seq, ts_from, declare)):
+            # The clock lives in the source's file names (`key`): write it down.
+            dst_ts.parent.mkdir(parents=True, exist_ok=True)
+            np.savetxt(dst_ts, declared[ts_from])
+
+
+def _clock_of(src_seq: Path, channel: str, declare: Path | None) -> dict:
+    """``{channel: clock}`` of *channel* as the source sequence reads it."""
+    from apairo.dataset.raw import RawDataset
+
+    ds = RawDataset(src_seq, keys=[channel], declare=declare)
+    return {k: np.asarray(v, dtype=np.float64) for k, v in ds.timestamps.items()}
+
+
+def _refuse_outside_links(src_seq: Path, keep: dict, root: Path) -> None:
+    """link=True hardlinks a symlinked file to its target: refuse one that
+    resolves outside the source root, so an export never shares a private file."""
+    for real, meta in keep.items():
+        directory = meta.get("directory", real)
+        top = directory in (".", "")
+        base = src_seq if top else src_seq / directory
+        files = base.iterdir() if top else base.rglob("*")
+        for f in files if base.is_dir() else ():
+            if f.is_symlink() and not f.resolve().is_relative_to(root):
+                raise ValueError(
+                    f"export(link=True): '{f}' is a symbolic link to "
+                    f"'{f.resolve()}', outside the source root '{root}'. "
+                    f"Export without link=True to copy its content, or "
+                    f"replace the link by the file."
+                )
 
 
 def _copy_container(

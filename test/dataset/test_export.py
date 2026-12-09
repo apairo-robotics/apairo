@@ -340,7 +340,7 @@ def test_export_link_hardlinks_the_target_of_a_symlinked_frame(tmp_path):
 
     seq = tmp_path / "src" / "seq0"
     _make_seq(seq, 2)
-    outside = tmp_path / "frames_elsewhere"
+    outside = seq / "frames_elsewhere"
     outside.mkdir()
     np.save(outside / "x.npy", np.ones((4, 3), "f4"))
     (seq / "lidar" / "000001.npy").unlink()
@@ -450,3 +450,55 @@ def test_export_a_declared_container_channel(tmp_path):
     assert not (tmp_path / "copy" / "demo" / "unrelated").exists()
     back = RawDataset(tmp_path / "copy", keys=["force"])
     assert len(back) == 10
+
+
+def test_export_link_refuses_a_symlink_leaving_the_source_root(tmp_path):
+    """Review 2026-12-09: link=True refuses a frame that is a symlink resolving
+    outside the source root; without link=True the content is copied."""
+    import os
+
+    seq = tmp_path / "src" / "seq0"
+    _make_seq(seq, 2)
+    private = tmp_path / "private.npy"
+    np.save(private, np.ones((4, 3), "f4"))
+    (seq / "lidar" / "000001.npy").unlink()
+    os.symlink(private, seq / "lidar" / "000001.npy")
+    ds = RawDataset(tmp_path / "src", keys=["lidar"])
+    with pytest.raises(ValueError, match="symbolic link"):
+        ds.export(tmp_path / "linked", link=True)
+    ds.export(tmp_path / "copied")
+    frame = tmp_path / "copied" / "seq0" / "lidar" / "000001.npy"
+    assert not frame.is_symlink()
+    assert np.load(frame).shape == (4, 3)
+
+
+def test_export_keeps_a_borrowed_clock_named_in_the_file_names(tmp_path):
+    """Review 2026-12-09: a channel borrowing the clock of an unexported channel
+    whose clock is in its file names is exported with its own timestamps.txt."""
+    import apairo
+    from apairo.core.config import write_config
+
+    seq = tmp_path / "src" / "run1"
+    (seq / "lidar").mkdir(parents=True)
+    stamps = [1700000000100000000 + i * 100000000 for i in range(3)]
+    for t in stamps:
+        np.save(seq / "lidar" / f"{t}.npy", np.zeros((3, 4), np.float32))
+    write_config(
+        seq,
+        {
+            "version": 1,
+            "channels": {
+                "lidar": {
+                    "kind": "raw",
+                    "loader": "npys",
+                    "key": {"name": r"(\d+)$", "units": ["ns"]},
+                }
+            },
+        },
+    )
+    with apairo.ChannelWriter(seq, "labels", timestamps_from="lidar") as w:
+        for t in stamps:
+            w.add(np.zeros(3, np.uint8), stem=str(t))
+    RawDataset(tmp_path / "src", keys=["labels"]).export(tmp_path / "out")
+    back = RawDataset(tmp_path / "out", keys=["labels"])
+    assert len(back) == 3
