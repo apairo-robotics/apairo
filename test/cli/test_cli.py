@@ -959,3 +959,23 @@ def test_loading_over_a_broken_sidecar_names_the_file(tmp_path, text):
     (seq / ".apairo" / "channels.yaml").write_text(text)
     with pytest.raises(ConfigError, match="channels.yaml"):
         RawDataset(seq)
+
+
+def test_declare_key_hint_reads_sec_fraction_stems_as_one_clock(tmp_path, capsys):
+    """Review 2026-12-09: ``<sec>.<fraction>`` stems get a two-group key that
+    reads the epoch, not the fraction alone as a clock."""
+    from PIL import Image
+
+    from apairo.dataset.raw import RawDataset
+
+    seq = tmp_path / "seq"
+    cam = seq / "cam"
+    cam.mkdir(parents=True)
+    names = ["1305031101.875304", "1305031101.975304", "1305031102.075304"]
+    for i, n in enumerate(names):
+        Image.fromarray(np.full((4, 4), i, np.uint8)).save(cam / f"{n}.png")
+    assert _run(["declare", str(seq)]) == 0
+    ds = RawDataset(seq)
+    ts = np.asarray(ds.timestamps["cam"])
+    assert np.allclose(ts, [float(n) for n in names])
+    assert [int(np.asarray(ds.loaders["cam"][i])[0, 0]) for i in range(3)] == [0, 1, 2]

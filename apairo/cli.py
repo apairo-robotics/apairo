@@ -1035,6 +1035,22 @@ def _declare_key_hint(channel_dir: Path, fmt: Format) -> str | None:
             "    # key: {name: '<regex, one capture group>'}"
             "   # no timestamps.txt -- declare the clock"
         )
+    # <sec>.<fraction> (or <sec>_<fraction>): the last digit run is the
+    # fraction, not an epoch. Two groups combine as float("<sec>.<fraction>"),
+    # whatever the width of the fraction.
+    two = re.search(r"(\d+)[._](\d+)(\D*)$", stems[0])
+    if two is not None and two.start(2) == m.start(1):
+        pattern = "(\\d+)[._](\\d+)" + re.escape(m.group(2)) + "$"
+        n, unit = epoch_unit(two.group(1))
+        if unit is None:
+            return (
+                f"    # key: {{name: '{pattern}'}}"
+                "   # two digit runs per stem -- check how they combine"
+            )
+        return (
+            f"    key: {{name: '{pattern}'}}"
+            f"   # <sec>.<fraction> stems, {n}-digit seconds -- verify"
+        )
     n, unit = epoch_unit(m.group(1))
     pattern = "(\\d+)" + re.escape(m.group(2)) + "$"
     if unit is None:
