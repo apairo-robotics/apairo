@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -41,31 +42,9 @@ class ConcatDataset(AbstractDataset):
         if not datasets:
             raise ValueError("datasets must be non-empty")
         self.datasets = datasets
-        self._check_sequence_ids()
         self._resolve_keys()
         self._lengths = np.array([len(ds) for ds in self.datasets], dtype=np.intp)
         self._cumulative = np.cumsum(self._lengths)
-
-    def _check_sequence_ids(self) -> None:
-        # Two datasets of different roots with a sequence of the same name;
-        # the same root twice is the same data, not an ambiguity.
-        seen: dict[str, tuple[int, object]] = {}
-        for i, ds in enumerate(self.datasets):
-            try:
-                names = set(ds.sequence_ids)  # type: ignore[attr-defined]
-            except AttributeError:
-                continue
-            root = getattr(ds, "root_dir", None)
-            for name in sorted(names & seen.keys()):
-                if root is not None and seen[name][1] == root:
-                    continue
-                raise ValueError(
-                    f"Datasets {seen[name][0]} and {i} both hold a sequence named "
-                    f"{name!r}: after concat() frame_sequence_ids and "
-                    f"filter_sequences() could not tell them apart. Rename the "
-                    f"sequence directories of one of them."
-                )
-            seen.update(dict.fromkeys(names, (i, root)))
 
     def _resolve_keys(self) -> None:
         keys = set(self.datasets[0].keys)
@@ -143,14 +122,44 @@ class ConcatDataset(AbstractDataset):
         ds_idx, offset = self._dataset_idx_and_offset(idx)
         return self.datasets[ds_idx].frame_info(idx - offset)
 
+    def _origin_dir(self, ds) -> Path | None:
+        """The resolved root a child reads from, ``None`` when it has none."""
+        root = getattr(ds, "root_dir", None)
+        if root is None and isinstance(ds, SynchronizedSequences) and ds.datasets:
+            root = getattr(ds.datasets[0], "root_dir", None)
+            root = None if root is None else Path(root).parent
+        return None if root is None else Path(root).resolve()
+
     @functools.cached_property
     def frame_sequence_ids(self) -> np.ndarray:
         """Sequence id per global frame, concatenated from the children.
 
-        Ids are forwarded verbatim; roots with a common sequence name are
-        refused at construction. Raises ``AttributeError`` when any child exposes
-        none, so the availability probe keeps working."""
-        return np.concatenate([ds.frame_sequence_ids for ds in self.datasets])
+        Ids are forwarded verbatim, unless two different roots hold a sequence of
+        the same name (two tasks both in ``demo_0``...): every id is then
+        qualified by its origin, ``"lift/demo_0"`` (the root's folder name, or the
+        child's position when the names do not tell them apart). Raises
+        ``AttributeError`` when any child exposes none, so the availability
+        probe keeps working."""
+        ids = [np.asarray(ds.frame_sequence_ids, dtype=object) for ds in self.datasets]
+        origins: list[Path | int] = [
+            self._origin_dir(ds) or i for i, ds in enumerate(self.datasets)
+        ]
+        owner: dict[str, Path | int] = {}
+        clash = False
+        for origin, part in zip(origins, ids, strict=True):
+            for name in set(part.tolist()):
+                clash |= owner.setdefault(name, origin) != origin
+        if not clash:
+            return np.concatenate(ids)
+        folders = {o: o.name for o in origins if isinstance(o, Path)}
+        names: dict = folders if len(set(folders.values())) == len(folders) else {}
+        prefixes = [names.get(o, str(i)) for i, o in enumerate(origins)]
+        return np.concatenate(
+            [
+                np.array([f"{prefix}/{name}" for name in part], dtype=object)
+                for prefix, part in zip(prefixes, ids, strict=True)
+            ]
+        )
 
     @functools.cached_property
     def _frame_segment_ids(self) -> np.ndarray:
