@@ -147,3 +147,26 @@ def test_decode_needs_one_encoded_value(tmp_path):
     with pytest.raises(ValueError, match="decode: video reads one value"):
         Hdf5Format().open(tmp_path, {"array": "/rows", "decode": "video"})
     assert Hdf5Format().validate("x", {"decode": "audio"}, tmp_path)
+
+
+def test_avi_with_bframes_is_refused(tmp_path):
+    """An AVI H.264 with B-frames has packet pts that do not match the decoded
+    frames: it is refused with a clear error, not read one frame off (Review
+    2026-12-09)."""
+    path = tmp_path / "cam.avi"
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("libx264", rate=FPS)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        stream.codec_context.gop_size = 8
+        stream.options = {"bf": "2", "crf": "18"}
+        for i in range(20):
+            img = np.zeros((48, 64, 3), np.uint8)
+            img[:, : 2 + 3 * i] = 255
+            for packet in stream.encode(
+                av.VideoFrame.from_ndarray(img, format="rgb24")
+            ):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    with pytest.raises(ValueError, match="B-frames"):
+        VideoReader(path)
