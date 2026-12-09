@@ -540,13 +540,19 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
     def _record_class_in_manifest(self) -> None:
         """Note the dataset class in the root manifest when it is missing, as
         ``init`` does, so ``status`` and ``check`` dispatch through this profile
-        for a dataset first opened from Python. A read-only root is left as it
-        is."""
+        for a dataset first opened from Python. A user subclass is noted as
+        its first base the CLI can resolve (none: nothing is noted). A
+        read-only root is left as it is."""
+        from apairo.dataset.registry import find_dataset
+
+        known = [c for c in type(self).__mro__ if find_dataset(c.__name__) is c]
+        if not known:
+            return
         try:
             manifest = read_manifest(self._root)
             if manifest.get("class"):
                 return
-            manifest["class"] = type(self).__name__
+            manifest["class"] = known[0].__name__
             manifest.setdefault("name", self._root.name)
             write_manifest(self._root, manifest)
         except OSError:
