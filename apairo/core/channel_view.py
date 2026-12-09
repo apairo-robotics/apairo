@@ -67,6 +67,12 @@ class ChannelView(AbstractDataset):
     def frame_channel_ids(self) -> np.ndarray:
         return self._parent.frame_channel_ids
 
+    @property
+    def _frame_segment_ids(self) -> np.ndarray | None:
+        """The concatenation seams of the parent, so ``window()`` still stops
+        at them (``None`` when not a concat)."""
+        return getattr(self._parent, "_frame_segment_ids", None)
+
     def frame_info(self, idx: int):
         """Provenance of frame *idx* -- unchanged from the parent (same frames)."""
         return self._parent.frame_info(idx)

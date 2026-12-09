@@ -218,6 +218,17 @@ def test_window_does_not_cross_concat_seam():
     assert view[3].data["members"] == [0]
     assert view[2].data["members"] == [0, 1, 2]
 
+    # Review 2026-12-09, relecture 0.11.1: the seam survives a view on the concat
+    cat = ConcatDataset([a, b])
+    for ds in (
+        cat.filter(np.arange(6)),
+        cat.cache(),
+        cat.select(["idx"]),
+        cat.filter(np.arange(1, 6)).select(["idx"]).cache(),
+    ):
+        view = ds.window(3, reduce=members_reducer)
+        assert view[len(ds) - 3].data["members"] == [0], type(ds).__name__
+
 
 def test_window_exposes_parent_keys():
     """Review 2026-12-09 (core-time#5): a windowed view has keys, so concat,
