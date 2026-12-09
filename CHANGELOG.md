@@ -52,9 +52,6 @@ review of 2026-12-09; each has a test built from its reproduction:
 - Integer nanosecond/microsecond/millisecond keys are converted with one
   rounding (`int / 10**k`), so tolerance-0 matches against a clock written as
   `ns / 1e9` are no longer lost.
-- calibration.yaml entries are read by their `parent`/`child` fields, not
-  their name; `apairo check` reports a name that contradicts the fields and a
-  bare matrix not named `<parent>_to_<child>`.
 - A channel whose declared `directory:` does not exist is now missing
   (KeyError when requested) instead of silently reading the folder that bears
   its name.
@@ -201,6 +198,12 @@ gives on a recording with channels the chain does not read.
   change:** on a recording with more channels than the chain reads, `on()` can
   give frames that the training data, synchronized on all channels, did not
   have; the inference view on its own data is unchanged.
+- **Breaking:** `calibration.yaml` entries are read by their `parent`/`child`
+  fields, not their name: an entry `lidar_factory` with parent `base` and
+  child `lidar` is now `cal["base_to_lidar"]`, and `cal["lidar_factory"]`
+  raises `KeyError`. Two entries on the same edge give one key; reading warns,
+  naming both, and the later entry wins. `apairo check` reports a name that
+  contradicts the fields and a bare matrix not named `<parent>_to_<child>`.
 - `run_preprocess(reuse=True)`: the recipe hashes `get_config()` when the
   preprocessor has one, so a change to a private parameter now regenerates the
   output instead of keeping the stale one.
@@ -237,10 +240,10 @@ gives on a recording with channels the chain does not read.
 - `epoch_unit` now follows its documented widths (19 digits ns, 16 us, 13 ms,
   10 s), so a 9-digit counter is no longer taken for epoch seconds and `apairo
   declare` no longer writes an active seconds key for it.
-- `synchronize()` without `reference` on a root now uses one reference for
-  every sequence (the first sequence's lowest-frequency channel) instead of
-  letting clock jitter pick a different one per sequence; documented in
-  `docs/synchronization.md`.
+- `synchronize()` without `reference` on a root warns once when its
+  sequences pick different references (clock jitter decides between equal
+  rates), and says to pass `reference=`; each sequence still picks its own,
+  as in 0.11.0. Documented in `docs/synchronization.md`.
 - `filter()` accepts a `range` or a tuple of indices, the form the slice
   refusal recommends (`ds.filter(range(0, 3))` used to raise `TypeError`).
 - `tolerance` keeps an event whose gap equals the tolerance exactly, whatever
@@ -266,6 +269,10 @@ gives on a recording with channels the chain does not read.
   whose clock is in its file names (`key: {name: ...}`) now writes that clock
   as the copy's own `timestamps.txt`; the copy reloads (it raised "no clock
   declared").
+- The inference summary flags the channels whose `synchronize`
+  method/tolerance `on()` ignores, because the chain does not read them.
+- `window()` also stops at a concat seam when the concat sits behind
+  `filter()`, `select()` or `cache()`.
 
 ## [0.11.0] - 2026-11-11
 

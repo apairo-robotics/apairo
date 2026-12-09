@@ -5,6 +5,7 @@ import functools
 import os
 import tempfile
 import time
+import warnings
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -1239,6 +1240,7 @@ def read_calibration(root_dir: str | Path) -> Calibration:
     # A malformed entry is skipped, here and below: verify_calibration
     # (`apairo check`) reports it, and the rest of the rig stays usable.
     transforms = data.get("transforms")
+    named: dict[str, str] = {}  # edge -> the entry that gave it
     for key, entry in (transforms if isinstance(transforms, dict) else {}).items():
         if isinstance(entry, dict) and "matrix" not in entry:
             continue
@@ -1251,8 +1253,17 @@ def read_calibration(root_dir: str | Path) -> Calibration:
                 and isinstance(entry.get("parent"), str)
                 and isinstance(entry.get("child"), str)
             ):
-                key = f"{entry['parent']}_to_{entry['child']}"
-            out[str(key)] = np.asarray(matrix, dtype=np.float64)
+                edge = f"{entry['parent']}_to_{entry['child']}"
+            else:
+                edge = str(key)
+            if edge in named:
+                warnings.warn(
+                    f"{path}: entries '{named[edge]}' and '{key}' both give edge "
+                    f"'{edge}'; '{key}' is used. Keep one entry per parent/child.",
+                    stacklevel=2,
+                )
+            named[edge] = str(key)
+            out[edge] = np.asarray(matrix, dtype=np.float64)
     cameras = data.get("cameras")
     for name, entry in (cameras if isinstance(cameras, dict) else {}).items():
         if not isinstance(entry, dict) or not _is_shape(entry.get("K"), (3, 3)):

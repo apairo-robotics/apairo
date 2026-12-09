@@ -10,6 +10,7 @@ both the single-sequence and the multi-sequence (root) paths.
 
 import logging
 import os
+import warnings
 
 import numpy as np
 import pytest
@@ -925,10 +926,7 @@ def test_root_with_stray_folder_of_files_stays_a_root(tmp_path):
     assert not (root / CONFIG_DIR / "channels.yaml").exists()
 
 
-def test_root_synchronize_uses_one_default_reference(tmp_path):
-    """Review 2026-12-09: equal nominal rates must not give each sequence its
-    own default reference."""
-    root = tmp_path / "root"
+def _root_with_crossed_rates(root):
     for name, (p_lidar, p_cam) in {"s1": (0.10001, 0.1), "s2": (0.1, 0.10001)}.items():
         seq = root / name
         n = 50
@@ -939,21 +937,16 @@ def test_root_synchronize_uses_one_default_reference(tmp_path):
             seq, "camera", [np.zeros(1)] * n, 100.03 + np.arange(n) * p_cam
         )
         _write_channels(seq, {"lidar": "npys", "camera": "npys"})
-    view = RawDataset(root).synchronize()
-    assert len({v.reference for v in view.datasets}) == 1
 
 
-def test_verify_manifest_checks_sequences(root_dataset):
-    """Review 2026-12-09: verify_manifest looked at nothing of `sequences`."""
-    from apairo.core.config import verify_manifest
-
-    root = root_dataset[0] if isinstance(root_dataset, tuple) else root_dataset
-    _write_manifest(root, "x", ["seq_b", "ghost"])
-    issues = " ".join(verify_manifest(root))
-    assert "'ghost' is listed but is not a directory" in issues
-    assert "'seq_a' is on disk but not listed" in issues
-    _write_manifest(root, "x", [0, 1])
-    assert "must be a list of directory names" in " ".join(verify_manifest(root))
+def test_root_synchronize_warns_when_default_references_differ(tmp_path):
+    """Review 2026-12-09, relecture 0.11.1: each sequence keeps its own default
+    reference (the 0.11.0 rule), and one warning says to pass reference=."""
+    _root_with_crossed_rates(tmp_path / "root")
+    with pytest.warns(UserWarning, match="reference=") as caught:
+        view = RawDataset(tmp_path / "root").synchronize()
+    assert [v.reference for v in view.datasets] == ["lidar", "camera"]
+    assert len([w for w in caught if "reference=" in str(w.message)]) == 1
 
 
 def test_a_listed_sequence_missing_on_disk_is_a_config_error(root_dataset):
@@ -1004,3 +997,26 @@ def test_manifest_sequences_filter_the_root(root_dataset):
     from apairo.core.config import verify_manifest
 
     assert any("'seq_a' is on disk but not listed" in i for i in verify_manifest(root))
+
+
+def test_root_synchronize_same_default_reference_does_not_warn(tmp_path):
+    """Review 2026-12-09, relecture 0.11.1: no warning when every sequence
+    picks the same reference, nor when reference= is given."""
+    _root_with_crossed_rates(tmp_path / "root")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        view = RawDataset(tmp_path / "root").synchronize(reference="lidar")
+    assert [v.reference for v in view.datasets] == ["lidar", "lidar"]
+
+
+def test_verify_manifest_checks_sequences(root_dataset):
+    """Review 2026-12-09: verify_manifest looked at nothing of `sequences`."""
+    from apairo.core.config import verify_manifest
+
+    root = root_dataset[0] if isinstance(root_dataset, tuple) else root_dataset
+    _write_manifest(root, "x", ["seq_b", "ghost"])
+    issues = " ".join(verify_manifest(root))
+    assert "'ghost' is listed but is not a directory" in issues
+    assert "'seq_a' is on disk but not listed" in issues
+    _write_manifest(root, "x", [0, 1])
+    assert "must be a list of directory names" in " ".join(verify_manifest(root))

@@ -463,6 +463,8 @@ def test_reference_none_on_a_root_keeps_each_sequence_clock(tmp_path):
     frames as the dataset: each sequence keeps its own reference.
 
     Review 2026-12-09: the first sequence's reference was imposed on all.
+    Review 2026-12-09, relecture 0.11.1: the sequences' references differ here,
+    so the replay must drop the frozen one.
     """
     _channel(
         tmp_path / "s1",
@@ -486,9 +488,13 @@ def test_reference_none_on_a_root_keeps_each_sequence_clock(tmp_path):
         tmp_path / "s2", "cam", 200 + np.arange(5) * 0.2, [_lidar(i) for i in range(5)]
     )
     root = RawDataset(tmp_path, keys=["lidar", "cam"])
-    ds = root.synchronize()
-    view = ds.inference(["lidar", "cam"])
-    assert len(view) == len(ds)
+    with pytest.warns(UserWarning, match="reference="):
+        ds = root.synchronize()
+    assert [v.reference for v in ds.datasets] == ["lidar", "cam"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # the replay does not warn again
+        view = ds.inference(["lidar", "cam"])
+    assert len(view) == len(ds) == 10
     assert [view[i].timestamp for i in range(len(view))] == [
         ds[i].timestamp for i in range(len(ds))
     ]
@@ -558,3 +564,20 @@ def test_on_ignores_channels_the_chain_does_not_read():
     full = deployed.on(_sync_streams())
     assert _values(full) == _values(restricted) == [2.0 * i for i in range(6)]
     assert "cam" not in full._inner[0].data
+
+
+def test_summary_flags_channels_whose_strategy_on_ignores():
+    """The summary names the channels whose method/tolerance on() ignores.
+
+    Review 2026-12-09, relecture 0.11.1: the restriction was not announced.
+    """
+    ds = _sync_streams().synchronize(
+        reference="lidar", method={"cam": "previous"}, tolerance=0.05
+    )
+    summary = ds.transform(Model(), in_place=False).inference("pred").summary
+    flags = [e for e in summary.flags if e.where == "synchronize"]
+    assert [e.item for e in flags if "on()" in e.reason] == ["cam, pose"]
+    assert "cam, pose" in str(summary)
+    needed_only = _sync_streams(("lidar",)).synchronize(reference="lidar")
+    summary = needed_only.transform(Model(), in_place=False).inference("pred").summary
+    assert not [e for e in summary.flags if "on()" in e.reason]

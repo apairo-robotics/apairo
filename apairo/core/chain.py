@@ -519,6 +519,22 @@ def _needed_by_op(
 # ---------------------------------------------------------------- flagging
 
 
+def _unread_by_on(node: _Node) -> list[str]:
+    """The channels given a method or tolerance in a synchronize *node* that
+    the chain never reads: on() ignores both (see :func:`_only_needed`)."""
+    keep = node.inputs[0].required
+    if keep is None:
+        return []
+    named: set[str] = set()
+    for arg, default in (("method", "previous"), ("tolerance", None)):
+        given = node.kwargs.get(arg, default)
+        if isinstance(given, dict):
+            named |= set(given)
+        elif given != default:
+            named |= set(_provides(node.inputs[0]) or ())
+    return sorted(named - keep)
+
+
 def _flag_ops(final: _Node, report: list[SummaryEntry]) -> None:
     sources = _sources(final)
     for node in _topological(final):
@@ -541,6 +557,16 @@ def _flag_ops(final: _Node, report: list[SummaryEntry]) -> None:
                         "reference=<array>",
                         "flag",
                         "an explicit clock cannot be replayed on another source",
+                    )
+                )
+            unread = _unread_by_on(node)
+            if unread:
+                report.append(
+                    SummaryEntry(
+                        "synchronize",
+                        ", ".join(unread),
+                        "flag",
+                        "not read by the chain: .on() ignores their method/tolerance",
                     )
                 )
             for channel, why in _non_causal(node.kwargs.get("method", "previous")):
@@ -656,6 +682,9 @@ def _build(
             # given when the chain was built.
             warnings.filterwarnings(
                 "ignore", message="synchronize\\(\\) reads the stored"
+            )
+            warnings.filterwarnings(
+                "ignore", message="synchronize\\(\\) without reference picked"
             )
             built = ins[0].synchronize(**kwargs)
     else:

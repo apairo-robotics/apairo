@@ -783,6 +783,10 @@ class AbstractDataset(ABC):
                         tolerance={"lidar": 0.05, "poses": 0.15},
                     )
 
+                A gap equal to the tolerance is kept: the comparison allows a
+                few ulp of the timestamps (about 1 us at epoch scale), so
+                ``tolerance=0`` matches events that close, not only equal ones.
+
         Returns:
             :class:`~apairo.core.synchronized_view.SynchronizedView`
         """

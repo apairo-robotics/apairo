@@ -182,3 +182,23 @@ def test_calibration_fields_win_over_the_entry_name(tmp_path):
     issues = verify_calibration(tmp_path)
     assert any("lidar_to_base_link" in i and "base_link_to_lidar" in i for i in issues)
     assert any("velodyne_extrinsics" in i for i in issues)
+
+
+def test_two_entries_on_one_edge_warn_and_the_last_wins(tmp_path):
+    """Review 2026-12-09, relecture 0.11.1: two entries with the same
+    parent/child gave one key silently; reading now names both entries."""
+    import yaml
+
+    (tmp_path / ".apairo").mkdir()
+    entries = {
+        name: {"parent": "base", "child": "lidar", "matrix": _t(x, 0, 0).tolist()}
+        for name, x in (("lidar_factory", 1.0), ("lidar_refined", 2.0))
+    }
+    (tmp_path / ".apairo" / "calibration.yaml").write_text(
+        yaml.safe_dump({"version": 1, "transforms": entries})
+    )
+    with pytest.warns(UserWarning, match="lidar_factory.*lidar_refined") as caught:
+        cal = read_calibration(tmp_path)
+    assert "'lidar_refined' is used" in str(caught[0].message)
+    assert list(cal) == ["base_to_lidar"]
+    assert cal["base_to_lidar"][0, 3] == 2.0
