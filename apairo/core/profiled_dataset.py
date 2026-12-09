@@ -805,9 +805,24 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             )
         )
         if anchor:
+            homes: dict[str, set[Path]] = {}
             for i, path in enumerate(anchor):
-                seq_name = self._seq_root(path).name
-                self._seq_groups.setdefault(seq_name, []).append(i)
+                seq_root = self._seq_root(path)
+                homes.setdefault(seq_root.name, set()).add(seq_root)
+                self._seq_groups.setdefault(seq_root.name, []).append(i)
+            # A sequence is identified by its directory's name: one name under
+            # two directories (a scene in train/ and in val/) would be merged.
+            clash = {n: d for n, d in homes.items() if len(d) > 1}
+            if clash:
+                name, dirs = next(iter(clash.items()))
+                where = ", ".join(
+                    sorted(str(d.parent.relative_to(self._root)) for d in dirs)
+                )
+                raise ValueError(
+                    f"Sequence '{name}' exists under several directories "
+                    f"({where}): its frames would be merged into one sequence. "
+                    f"Open one split at a time (split='...')."
+                )
 
         # Stacked channels (one file per sequence, one row per frame), mapped into
         # the selected frame order so a split or filter keeps them aligned with

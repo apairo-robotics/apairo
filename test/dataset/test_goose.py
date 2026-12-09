@@ -268,3 +268,20 @@ def test_inventory_and_status_list_the_scenes_of_a_modality_first_layout(
     assert status["events"] == 2 * len(Goose3DDataset(root, keys=["lidar"]))
     assert main(["status", str(root), "-s", scenes[0], "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["channels"]["lidar"]["frames"] == 3
+
+
+def test_a_scene_in_two_splits_is_refused_without_a_split(tmp_path):
+    """Review 2026-12-09: a scene present under train/ and val/ is not merged into
+    one sequence; opening without split= refuses, naming the scene and the fix."""
+    for split, t in (("train", 10**18), ("val", 2 * 10**18)):
+        for mod, suf, make in (
+            ("lidar", "vls128.bin", _make_bin),
+            ("labels", "goose.label", _make_label),
+        ):
+            d = tmp_path / mod / split / "scene"
+            d.mkdir(parents=True)
+            for i in range(2):
+                make(d / f"scene__{i:04d}_{t + i * 10**9}_{suf}")
+    with pytest.raises(ValueError, match=r"'scene'.*train.*val.*split="):
+        Goose3DDataset(tmp_path, keys=["lidar", "labels"])
+    assert len(Goose3DDataset(tmp_path, keys=["lidar", "labels"], split="val")) == 2
