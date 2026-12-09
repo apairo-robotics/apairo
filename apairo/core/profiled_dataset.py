@@ -1070,7 +1070,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             arr = seq_stamps.get(seq)
             if arr is None:  # a loaded sequence has no sidecar -> clockless
                 return None
-            if len(arr) != len(rows[seq]):
+            if not self._rows_fit(seq, len(arr)):
                 raise ValueError(
                     f"{label}: sequence '{seq}' sidecar '{name}' has {len(arr)} "
                     f"row(s) for {len(rows[seq])} frame(s) on disk. Rows are "
@@ -1104,7 +1104,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             seq_files = by_seq.get(seq, [])
             if not seq_files:  # a loaded sequence has no clock source -> clockless
                 return None
-            if len(seq_files) != len(rows[seq]):
+            if not self._rows_fit(seq, len(seq_files)):
                 raise ValueError(
                     f"{label}: sequence '{seq}' has {len(seq_files)} clock file(s) "
                     f"for {len(rows[seq])} frame(s) -- the clock source must be "
@@ -1338,6 +1338,19 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             ]
         return files
 
+    def _rows_fit(self, seq: str, n_rows: int) -> bool:
+        """Can *n_rows* rows of a per-sequence file be matched to the frames of
+        *seq* by rank? One row per frame on disk, or more rows when every frame
+        is named by its own rank (``000002`` third): the first frames of a
+        recording copied with its full ``times.txt``. A missing frame in the
+        middle would shift the rows, so it is refused."""
+        rows = self._full_anchor_rows()[seq]
+        if n_rows == len(rows):
+            return True
+        return n_rows > len(rows) and all(
+            stem.isdigit() and int(stem) == row for stem, row in rows.items()
+        )
+
     def _full_anchor_rows(self) -> dict[str, dict[str, int]]:
         """Row of each frame stem within its sequence's full (unfiltered) order.
 
@@ -1394,7 +1407,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                         f"keys, or load only the sequences that have it."
                     )
                 n_rows = len(reader(seq_paths[seq]))
-                if n_rows != len(rows[seq]):
+                if not self._rows_fit(seq, n_rows):
                     raise ValueError(
                         f"Channel '{label}': sequence '{seq}' has {n_rows} row(s) "
                         f"in '{seq_paths[seq]}' for {len(rows[seq])} frame(s) on "
