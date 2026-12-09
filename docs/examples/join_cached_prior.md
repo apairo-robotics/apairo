@@ -66,10 +66,14 @@ ds_train = ds_live.join(ds_cached)
 ```python
 from torch.utils.data import DataLoader
 
-loader = DataLoader(ds_train, batch_size=4, shuffle=True, num_workers=2)
+def collate(samples):
+    # Sample is not a Mapping: torch's default collate raises TypeError
+    return {key: [s.data[key] for s in samples] for key in ("lidar", "trav_gt", "ground_prior")}
+
+loader = DataLoader(ds_train, batch_size=4, shuffle=True, num_workers=2, collate_fn=collate)
 
 for batch in loader:
-    lidar        = batch["lidar"]         # stochastically dropped each epoch
+    lidar        = batch["lidar"]         # list of arrays, stochastically dropped each epoch
     trav_gt      = batch["trav_gt"]
     ground_prior = batch["ground_prior"]  # served from RAM, no recompute
 ```

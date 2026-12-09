@@ -10,7 +10,7 @@ import apairo
 ds = apairo.SemanticKittiDataset(
     "/data/semantic_kitti",
     keys=["lidar", "labels"],
-    split="train",          # optional: filter by split directory
+    sequences=["00", "01"], # optional: restrict to these sequence ids
 )
 
 print(len(ds))              # total number of frames across all sequences
@@ -25,7 +25,7 @@ print(sample.timestamp)             # None if clockless, else a float (per-frame
 The same API works for all synchronous datasets:
 
 ```python
-ds = apairo.Goose3DDataset("/data/goose", keys=["lidar", "labels"], split="train")
+ds = apairo.Goose3DDataset("/data/goose", keys=["lidar", "labels"], split="train")  # GOOSE declares splits
 ds = apairo.Rellis3DDataset("/data/rellis", keys=["lidar"])
 ```
 

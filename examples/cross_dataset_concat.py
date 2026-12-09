@@ -24,6 +24,8 @@ from apairo import Goose3DDataset, Rellis3DDataset, SemanticKittiDataset
 RELLIS_ROOT = Path("/data/RELLIS")
 GOOSE_ROOT = Path("/data/goose/GOOSE_3D/train")
 KITTI_ROOT = Path("/data/semantic_kitti")
+# SemanticKITTI declares no splits: pick the training sequences explicitly.
+KITTI_TRAIN_SEQUENCES = ["00", "01", "02", "03", "04", "05", "06", "07", "09", "10"]
 
 
 def normalize_intensity(mean, std):
@@ -65,7 +67,7 @@ ds_goose = (
 )
 
 ds_kitti = SemanticKittiDataset(
-    KITTI_ROOT, keys=["lidar", "trav_gt"], split="train"
+    KITTI_ROOT, keys=["lidar", "trav_gt"], sequences=KITTI_TRAIN_SEQUENCES
 ).transform("lidar", normalize_intensity(mean=0.41, std=0.18))
 
 
@@ -81,10 +83,19 @@ ds_train = ds_rellis.repeat(3).concat(ds_goose, ds_kitti)
 print(f"Total training frames : {len(ds_train)}")
 print(f"Active channels       : {ds_train.keys}")
 
-loader = DataLoader(ds_train, batch_size=8, shuffle=True, num_workers=4)
+
+def collate(samples):
+    # Sample is not a Mapping, so torch's default collate refuses it. Point
+    # clouds have a variable number of points: keep one array per frame.
+    return {key: [s.data[key] for s in samples] for key in ("lidar", "trav_gt")}
+
+
+loader = DataLoader(
+    ds_train, batch_size=8, shuffle=True, num_workers=4, collate_fn=collate
+)
 
 for batch in loader:
-    lidar = batch["lidar"]  # (B, N, 4)
-    labels = batch["trav_gt"]  # (B, N)
+    lidar = batch["lidar"]  # list of B arrays, each (N_i, 4)
+    labels = batch["trav_gt"]  # list of B arrays, each (N_i,)
     # ... training step ...
     break
