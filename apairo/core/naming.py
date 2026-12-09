@@ -122,11 +122,13 @@ def channel_frame_files(
         suffix = meta.get("suffix")
         if not suffix:
             if fmt.suffixes:
-                return [
+                # Ordered again once the variants are out: the format ordered
+                # every file, and `0_intensity` made the stems non-integer.
+                return frame_order(
                     p.name
                     for p in fmt.data_files(Path(directory))
                     if frame_stem_is_valid(p.stem)
-                ]
+                )
             return None
         # Every extension the format reads: an image's variants may be .png
         # or .jpg alike.
