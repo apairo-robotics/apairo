@@ -1428,18 +1428,31 @@ def cmd_channel_remove(args: argparse.Namespace) -> int:
             print("aborted")
             return 1
 
+    deleted: list[Path] = []
     try:
         if profiled is not None:
-            profiled.remove_channel(path, args.channel, data=args.purge)
+            profiled.remove_channel(
+                path, args.channel, data=args.purge, deleted=deleted
+            )
         else:
             for seq in targets:
-                remove_channel(seq, args.channel, data=args.purge)
+                remove_channel(seq, args.channel, data=args.purge, deleted=deleted)
     except (ValueError, KeyError, FileNotFoundError, TimeoutError) as exc:
         print(f"channel remove failed: {exc}", file=sys.stderr)
         return 1
 
-    suffix = " (data deleted)" if args.purge else ""
+    suffix = ""
+    if args.purge:
+        suffix = " (data deleted)" if deleted else " (no data found to delete)"
     print(f"removed channel '{args.channel}' from {where}{suffix}")
+    if args.purge and not deleted:
+        print(
+            f"warning: --purge deleted nothing: the data of '{args.channel}' is "
+            f"not stored under a path apairo can attribute to it alone (a "
+            f"folder shared with other channels, or a suffixed channel with no "
+            f"matching file); remove it by hand if it is not wanted.",
+            file=sys.stderr,
+        )
     return 0
 
 

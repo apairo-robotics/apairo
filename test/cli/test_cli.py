@@ -614,6 +614,44 @@ def test_channel_remove_purge_deletes_data(raw_root):
         assert not (raw_root / s / "imu").exists()  # data gone
 
 
+def _table_folder(tmp_path):
+    """A folder of two CSV tables, each a channel with ``directory: .``."""
+    root = tmp_path / "tables"
+    root.mkdir()
+    for name in ("a", "b"):
+        (root / f"{name}.csv").write_text("t,x\n0,1\n1,2\n")
+    return root
+
+
+def test_channel_remove_purge_deletes_a_table_of_a_shared_folder(tmp_path, capsys):
+    """Review 2026-12-09: ``--purge`` on a ``directory: .`` table deletes its
+    file, not the folder or its neighbours, and says so."""
+    root = _table_folder(tmp_path)
+    (root / ".apairo").mkdir()
+    (root / ".apairo" / "channels.yaml").write_text(
+        "version: 1\nchannels:\n"
+        "  a: {loader: csv, directory: ., array_file: a.csv}\n"
+        "  b: {loader: csv, directory: ., array_file: b.csv}\n"
+    )
+    assert _run(["channel", "remove", "a", "--path", str(root), "--purge", "--yes"]) == 0
+    assert "(data deleted)" in capsys.readouterr().out
+    assert not (root / "a.csv").exists() and (root / "b.csv").exists()
+
+
+def test_channel_remove_purge_says_when_it_deleted_nothing(tmp_path, capsys):
+    """Review 2026-12-09: no "data deleted" when no file was removed."""
+    root = _table_folder(tmp_path)
+    (root / ".apairo").mkdir()
+    (root / ".apairo" / "channels.yaml").write_text(
+        "version: 1\nchannels:\n  a: {loader: csv, directory: .}\n"
+    )
+    assert _run(["channel", "remove", "a", "--path", str(root), "--purge", "--yes"]) == 0
+    cap = capsys.readouterr()
+    assert "data deleted" not in cap.out
+    assert "deleted nothing" in cap.err
+    assert (root / "a.csv").exists()
+
+
 def test_channel_remove_raw_aborts_without_confirmation(raw_root, monkeypatch):
     _run(["init", str(raw_root)])
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")

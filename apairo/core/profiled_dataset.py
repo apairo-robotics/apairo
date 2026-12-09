@@ -569,7 +569,12 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
 
     @classmethod
     def remove_channel(
-        cls, directory: str | Path, key: str, *, data: bool = False
+        cls,
+        directory: str | Path,
+        key: str,
+        *,
+        data: bool = False,
+        deleted: list[Path] | None = None,
     ) -> dict:
         """Remove a channel, profile-aware (overrides
         :meth:`ConfigurableDataset.remove_channel`).
@@ -584,6 +589,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             directory: Dataset root directory.
             key: Channel name to remove (the profile's canonical name).
             data: Also delete the channel's per-sequence data (destructive).
+            deleted: When given, the paths actually deleted are appended to it.
         """
         entry = _remove_channel(directory, key, data=False)
         if data:
@@ -596,6 +602,10 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                     shutil.rmtree(target, ignore_errors=True)
                 elif target.exists():
                     target.unlink()
+                else:
+                    continue
+                if deleted is not None:
+                    deleted.append(target)
         return entry
 
     def _channel_storage(self, key: str) -> list[Path]:
