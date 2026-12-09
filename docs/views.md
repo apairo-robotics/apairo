@@ -42,14 +42,14 @@ The rule is simple:
 - **Deterministic** → safe to cache: dtype casts, coordinate transforms, filters, preprocessed channels
 - **Stochastic** → never cache: data augmentation, random subsampling, dropout
 
-Placing `.cache()` mid-chain makes the boundary explicit and visible at a glance:
+Placing `.cache()` mid-chain makes the boundary explicit and visible at a glance. `drop_robot_points` is a sample-level transform: when a channel holds one value per point, it applies the same mask to every such channel, so they stay aligned (a per-channel `transform("lidar", ...)` that removes points would leave `trav_gt` out of step):
 
 ```python
 # Everything before .cache() is deterministic — computed once, frozen in RAM
 ds_train_base = (
     ds.split("train")
     .filter("trav_gt", HasMinPositives(min_pos))  # deterministic filter
-    .transform("lidar", RobotFilter(d=1.0))        # deterministic transform
+    .transform(drop_robot_points)                  # deterministic transform
     .cache()                                        # <-- boundary
 )
 
