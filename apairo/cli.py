@@ -1201,7 +1201,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         print(f"Not a directory: {src}", file=sys.stderr)
         return 2
     try:
-        ds: Any = RawDataset(src, keys=args.keys) if args.keys else RawDataset(src)
+        ds: Any = RawDataset(src, keys=args.keys or None, declare=args.declare)
         if args.sequences:
             ds = ds.filter_sequences(args.sequences)
         out = ds.export(args.dest, overwrite=args.overwrite, link=args.link)
@@ -1600,6 +1600,13 @@ def _build_parser(plugin_names) -> argparse.ArgumentParser:
         nargs="+",
         metavar="CHANNEL",
         help="channels to include (default: all)",
+    )
+    p_export.add_argument(
+        "--declare",
+        metavar="FILE|NAME",
+        help="read the dataset through this external declaration -- a file, or "
+        "the name of one that ships with apairo; it is folded into the copy's "
+        "channels.yaml (the in-tree apairo.yaml is always read)",
     )
     p_export.add_argument(
         "--sequences",
