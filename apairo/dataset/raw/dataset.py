@@ -100,6 +100,24 @@ def _declared_files_in(d: Path, declare: str | Path | None) -> bool:
     return False
 
 
+def _declares_channels_in(d: Path, declare: str | Path | None) -> bool:
+    """Does the declaration of *d* (its ``apairo.yaml``, or *declare*) read a
+    channel directory under *d*? Then *d* is a sequence."""
+    for decl in (declaration_path(d) if declaration_exists(d) else None, declare):
+        if decl is None:
+            continue
+        try:
+            channels = read_declaration(decl)
+        except (ValueError, OSError):
+            continue  # loading reports the declaration itself
+        for key, meta in channels.items():
+            directory = d / str(meta.get("directory", key))
+            # "." is a file at the top (a table, a container): it says nothing
+            if directory.resolve() != d.resolve() and directory.is_dir():
+                return True
+    return False
+
+
 def _is_dataset_root(path: Path, declare: str | Path | None = None) -> bool:
     """A root has a dataset manifest, or subdirectories that are sequences --
     already initialised (``.apairo``), a bare channel layout to bootstrap, or
@@ -207,7 +225,7 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         # A root whose manifest or sub-directories already are sequences stays a
         # root even if a stray folder of files sits beside them (calib/K.npy).
         if config_exists(path) or (
-            self._is_sequence_layout(path) and not self._holds_sequences(path)
+            self._is_sequence_layout(path) and not self._holds_sequences(path, declare)
         ):
             is_sequence = True
         elif _is_dataset_root(path, declare):
@@ -332,21 +350,22 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         ) or bool(_bare_channel_entries(path))
 
     @staticmethod
-    def _holds_sequences(path: Path) -> bool:
+    def _holds_sequences(path: Path, declare: str | Path | None = None) -> bool:
         """True when *path* is a root rather than a sequence with a stray folder:
-        it has a manifest, an initialised or declared sub-directory, or more
-        sub-directories holding channel directories than folders of bare files
-        (a channel-bearing folder like ``exports/masks`` inside one sequence is
-        outnumbered by its plain channels)."""
+        it has a manifest, or a sub-directory that is a sequence by its own
+        marks (initialised, declared, or holding channel directories) -- unless
+        its declaration (``apairo.yaml`` or *declare*) reads a directory right
+        under it, which makes it a sequence whose channels are nested
+        (``camera/left``)."""
         if (path / CONFIG_DIR / _MANIFEST_FILE).exists():
             return True
-        subdirs = [
-            d for d in path.iterdir() if d.is_dir() and not d.name.startswith(".")
-        ]
-        if any(config_exists(d) or declaration_exists(d) for d in subdirs):
-            return True
-        firm = sum(_is_firm_sequence(d) for d in subdirs)
-        return firm > len(subdirs) - firm
+        if _declares_channels_in(path, declare):
+            return False
+        return any(
+            _is_firm_sequence(d)
+            for d in path.iterdir()
+            if d.is_dir() and not d.name.startswith(".")
+        )
 
     @classmethod
     def _write_manifest(cls, root: str | Path, *, name: str | None = None) -> Path:

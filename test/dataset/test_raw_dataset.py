@@ -981,3 +981,25 @@ def test_a_listed_sequence_missing_on_disk_is_a_config_error(root_dataset):
     _write_manifest(root, "x", ["seq_a", "seq_b", "ghost"])
     with pytest.raises(ConfigError, match="ghost"):
         RawDataset(root)
+
+
+def test_declared_sequence_with_nested_channel_groups_is_a_sequence(tmp_path):
+    """Review 2026-12-09, relecture 0.11.1: channel groups (camera/left) under a
+    sequence whose apairo.yaml points into them are channels, not sequences."""
+    seq = tmp_path / "nested"
+    t = np.arange(4) * 0.1
+    for name in ("camera/left", "camera/right", "lidar/top", "lidar/front", "imu"):
+        _make_npys_channel(seq, name, [np.full(2, float(i)) for i in range(4)], t)
+    (seq / "apairo.yaml").write_text(
+        "version: 1\n"
+        "channels:\n"
+        "  cam_left: {loader: npys, directory: camera/left}\n"
+        "  cam_right: {loader: npys, directory: camera/right}\n"
+        "  lidar_top: {loader: npys, directory: lidar/top}\n"
+        "  lidar_front: {loader: npys, directory: lidar/front}\n"
+    )
+    ds = RawDataset(seq)
+    assert not ds._is_root
+    assert {"cam_left", "cam_right", "lidar_top", "lidar_front"} <= set(ds.keys)
+    assert not (seq / "camera" / CONFIG_DIR).exists()
+    assert not (seq / "lidar" / CONFIG_DIR).exists()
