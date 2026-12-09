@@ -125,6 +125,20 @@ def _is_sequence_dir(d: Path, declare: str | Path | None = None) -> bool:
     )
 
 
+def _is_firm_sequence(d: Path) -> bool:
+    """A sequence by its own marks: initialised, declared, or holding channel
+    directories -- not merely a folder of files, which may be a stray one."""
+    return (
+        config_exists(d)
+        or declaration_exists(d)
+        or any(
+            _detect_loader(c) is not None
+            for c in d.iterdir()
+            if c.is_dir() and not c.name.startswith(".")
+        )
+    )
+
+
 def bootstrap_channels(sequence_dir: Path, *declares: str | Path | None) -> dict:
     """The channels loading registers for a sequence with no ``.apairo``: one
     per channel directory whose format is detected, its suffixed variants, and
@@ -190,7 +204,11 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         # declaration (in-tree or declare=) also marks a sequence, but only
         # after root detection, so a root carrying a stray apairo.yaml at its
         # top still loads as a root.
-        if config_exists(path) or self._is_sequence_layout(path):
+        # A root whose manifest or sub-directories already are sequences stays a
+        # root even if a stray folder of files sits beside them (calib/K.npy).
+        if config_exists(path) or (
+            self._is_sequence_layout(path) and not self._holds_sequences(path)
+        ):
             is_sequence = True
         elif _is_dataset_root(path, declare):
             is_sequence = False
@@ -313,6 +331,23 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
             if d.is_dir() and not d.name.startswith(".")
         ) or bool(_bare_channel_entries(path))
 
+    @staticmethod
+    def _holds_sequences(path: Path) -> bool:
+        """True when *path* is a root rather than a sequence with a stray folder:
+        it has a manifest, an initialised or declared sub-directory, or more
+        sub-directories holding channel directories than folders of bare files
+        (a channel-bearing folder like ``exports/masks`` inside one sequence is
+        outnumbered by its plain channels)."""
+        if (path / CONFIG_DIR / _MANIFEST_FILE).exists():
+            return True
+        subdirs = [
+            d for d in path.iterdir() if d.is_dir() and not d.name.startswith(".")
+        ]
+        if any(config_exists(d) or declaration_exists(d) for d in subdirs):
+            return True
+        firm = sum(_is_firm_sequence(d) for d in subdirs)
+        return firm > len(subdirs) - firm
+
     @classmethod
     def _write_manifest(cls, root: str | Path, *, name: str | None = None) -> Path:
         """(Re)write ``<root>/.apairo/dataset.yaml`` from the sequences on disk.
@@ -359,7 +394,16 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         manifest = _read_manifest(root)
         self._name = manifest.get("name", root.name)
 
+        subdirs = [
+            d for d in root.iterdir() if d.is_dir() and not d.name.startswith(".")
+        ]
+        firm = any(_is_firm_sequence(d) for d in subdirs)
+
         def is_seq(d: Path) -> bool:
+            # Beside firm sequences, a folder of bare files (calib/K.npy) is not
+            # one: it has no clock and would fail the whole root.
+            if firm and not _is_firm_sequence(d):
+                return bool(_declared_files_in(d, declare))
             return _is_sequence_dir(d, declare)
 
         # Sequence order: manifest order if given, else sorted discovery.
