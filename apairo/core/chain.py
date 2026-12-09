@@ -643,10 +643,13 @@ def _build(
         built = ins[0]
     elif node.op == "synchronize":
         kwargs = {k: v for k, v in node.kwargs.items() if not k.startswith("_")}
+        keep = node.inputs[0].required
         if not deploy and node.kwargs.get("_reference_resolved"):
             # On its own data the view keeps the original call: each
             # sequence picks its own reference. The frozen one is for on().
             kwargs["reference"] = None
+        if deploy and keep is not None:
+            kwargs = _only_needed(kwargs, list(ins[0].keys), keep)
         with warnings.catch_warnings():
             # Replaying reproduces the original call, whose warning (steps
             # registered before synchronize() are not applied) was already
@@ -659,11 +662,34 @@ def _build(
         method = getattr(ins[0], node.op)
         built = method(*ins[1:], *node.args, **node.kwargs)
 
+    if node.op == "synchronize" and deploy and keep is not None:
+        built.keys = [k for k in built.keys if k in keep]  # a fresh view
     out = built._branch()
     out._pipeline = list(getattr(built, "_pipeline", []) or []) + list(node.steps)
     out._drop_keys = set(getattr(built, "_drop_keys", set()) or set()) | node.drop
     memo[id(node)] = out
     return out
+
+
+def _only_needed(kwargs: dict, keys: list[str], keep: frozenset[str]) -> dict:
+    """synchronize()'s arguments on a source, as if it held *keep* only.
+
+    The strategies and tolerances of the channels the chain does not read are
+    dropped, and these channels are matched to the nearest event without
+    bound: they never drop a frame. A full recording then gives the frames of
+    a live source that subscribes to *keep* alone.
+    """
+    unread = [k for k in keys if k not in keep]
+    method, tolerance = kwargs.get("method"), kwargs.get("tolerance")
+    if isinstance(method, dict) or unread:
+        given = method if isinstance(method, dict) else dict.fromkeys(keys, method)
+        method = {k: v for k, v in given.items() if k in keep and k in keys}
+        method.update(dict.fromkeys(unread, "nearest"))
+    if isinstance(tolerance, dict):
+        tolerance = {k: v for k, v in tolerance.items() if k in keep and k in keys}
+    elif unread and tolerance is not None:
+        tolerance = {k: tolerance for k in keys if k in keep}
+    return {**kwargs, "method": method, "tolerance": tolerance}
 
 
 def _provides(node: _Node) -> Channels:
@@ -763,6 +789,13 @@ class Chain:
         original source are registered on *source*. Frame filters, caches and
         repeats are dropped: they selected or repeated frames of the original
         data.
+
+        ``synchronize`` sees *source* as if it held :meth:`channels_needed`
+        only, as a live source subscribed to them does: a channel the chain
+        does not read never drops a frame, and its entries in ``method`` and
+        ``tolerance`` are ignored. On a recording with more channels, on()
+        can thus give frames that the training data, synchronized on all of
+        them, did not have.
 
         Raises:
             ValueError: If the chain has several sources (``join`` with a
