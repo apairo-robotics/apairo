@@ -7,6 +7,7 @@ import numpy as np
 
 from apairo.core import AbstractDataset
 from apairo.core.sample import Sample
+from apairo.core.utils.exceptions import KeysEmptyError
 from apairo.core.utils.indexing import from_end
 
 if TYPE_CHECKING:
@@ -48,6 +49,21 @@ class ConcatDataset(AbstractDataset):
         keys = set(self.datasets[0].keys)
         for ds in self.datasets[1:]:
             keys &= set(ds.keys)
+        if not keys:
+            raise KeysEmptyError(
+                f"The datasets share no channel (they hold "
+                f"{[sorted(ds.keys) for ds in self.datasets]}): nothing to "
+                f"concatenate. Open them on a common set of keys."
+            )
+        if not all(ds.is_synchronous for ds in self.datasets) and any(
+            set(ds.keys) != keys for ds in self.datasets
+        ):
+            raise ValueError(
+                "Asynchronous datasets with different channels cannot be "
+                "concatenated: the events of the channels not shared would be "
+                "empty samples. Open every dataset on the same keys "
+                f"(shared: {sorted(keys)}), or synchronize them first."
+            )
         self._keys = sorted(keys)
 
     @property
@@ -115,6 +131,22 @@ class ConcatDataset(AbstractDataset):
         return np.concatenate([ds.frame_sequence_ids for ds in self.datasets])
 
     @functools.cached_property
+    def _frame_segment_ids(self) -> np.ndarray:
+        """Which child -- recursively, which leaf recording -- each global
+        frame comes from. Unlike :attr:`frame_sequence_ids` it tells apart two
+        children that share an id (or have none), so ``window()`` never
+        reaches across the seam between two concatenated recordings."""
+        parts = []
+        base = 0
+        for ds in self.datasets:
+            inner = getattr(ds, "_frame_segment_ids", None)
+            if inner is None:
+                inner = np.zeros(len(ds), dtype=np.intp)
+            parts.append(inner + base)
+            base += int(inner.max()) + 1 if len(inner) else 0
+        return np.concatenate(parts)
+
+    @functools.cached_property
     def frame_stems(self) -> np.ndarray:
         """Filename stem per global frame, concatenated from the children."""
         return np.concatenate([ds.frame_stems for ds in self.datasets])
@@ -130,13 +162,25 @@ class ConcatDataset(AbstractDataset):
         the frame (see :meth:`AbstractDataset.load`)."""
         if key not in self._keys:
             raise KeyError(f"{key!r} is not a channel of this dataset: {self._keys}.")
+        if not self.is_synchronous:
+            # idx counts events of the timeline here, a child's load() counts
+            # frames of one channel: the two index spaces cannot be mixed.
+            raise AttributeError(
+                f"{type(self).__name__} of asynchronous datasets cannot load one "
+                f"channel alone; read the event, ds[idx].data[{key!r}], or "
+                f"synchronize first."
+            )
         if idx < 0:
             idx = from_end(idx, len(self))
         ds_idx, offset = self._dataset_idx_and_offset(idx)
         return self.datasets[ds_idx].load(key, idx - offset)
 
     def _reads_channel(self, key: str) -> bool:
-        return key in self._keys and all(ds._reads_channel(key) for ds in self.datasets)
+        return (
+            self.is_synchronous
+            and key in self._keys
+            and all(ds._reads_channel(key) for ds in self.datasets)
+        )
 
     def _load(self, idx: int) -> Sample:
         ds_idx, offset = self._dataset_idx_and_offset(idx)

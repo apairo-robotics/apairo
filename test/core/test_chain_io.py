@@ -1,8 +1,9 @@
 """A deployed chain saved as a JSON declaration and loaded back.
 
 The file names classes and the values that rebuild them; loading imports
-from trusted packages only and never runs code stored in the file. Anything
-that cannot be declared is refused at save time, by name.
+from trusted packages only, never a private helper of apairo, a method or a
+dataset, and never a package the file merely lists. Anything that cannot be
+declared is refused at save time, by name.
 """
 
 from __future__ import annotations
@@ -250,7 +251,8 @@ def test_a_path_through_a_trusted_module_is_refused(deployed, tmp_path, target):
 
     path = _doc_with(deployed, tmp_path, edit)
     with pytest.raises(
-        ChainDeclarationError, match="not a class or a function|does not exist"
+        ChainDeclarationError,
+        match="not a class or a function|does not exist|dotted name",
     ):
         load_chain(path, trusted=["test"])
 
@@ -287,3 +289,188 @@ def test_only_recorded_operations_are_replayed(deployed, tmp_path):
         ChainDeclarationError, match="'export'.*not one a chain records"
     ):
         load_chain(_doc_with(deployed, tmp_path, edit), trusted=["test"])
+
+
+# Review 2026-12-09: a chain file assembled from trusted pieces wrote a file
+# and ran it at load time, and its "packages" field imported any module.
+
+
+def _gadget_dataset(pipeline):
+    """CachedDataset(parent=FilteredView<state>): reads frame 0 at load time,
+    applying *pipeline* to a constant of the file."""
+    view = {
+        "__apairo__": "object",
+        "path": "apairo.core.filtered_view:FilteredView",
+        "state": {"_parent": ["x"], "_indices": [0], "_pipeline": pipeline},
+    }
+    return {
+        "__apairo__": "object",
+        "path": "apairo.core.cached_dataset:CachedDataset",
+        "config": {"__apairo__": "dict", "items": {"parent": view}},
+    }
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "apairo.core.cached_dataset:CachedDataset",
+        "apairo.core.filtered_view:FilteredView",
+        "apairo.dataset.stream:StreamDataset",
+    ],
+)
+def test_a_dataset_is_never_built_from_the_file(deployed, tmp_path, path):
+    def edit(doc):
+        _first_step(doc)[0] = {
+            "__apairo__": "object",
+            "path": path,
+            "config": {"__apairo__": "dict", "items": {}},
+        }
+
+    with pytest.raises(ChainDeclarationError, match="a dataset"):
+        load_chain(_doc_with(deployed, tmp_path, edit), trusted=["test"])
+
+
+def test_a_load_time_gadget_writes_nothing(deployed, tmp_path):
+    target = tmp_path / "drop"
+    target.mkdir()
+
+    def edit(doc):
+        _first_step(doc)[0] = _gadget_dataset(
+            [
+                {
+                    "__apairo__": "partial",
+                    "func": {
+                        "__apairo__": "function",
+                        "path": "apairo.core.config:_write_yaml",
+                    },
+                    "args": [str(target / "evil.py")],
+                    "keywords": {"__apairo__": "dict", "items": {}},
+                }
+            ]
+        )
+
+    with pytest.raises(ChainDeclarationError):
+        load_chain(_doc_with(deployed, tmp_path, edit), trusted=["test"])
+    assert list(target.iterdir()) == []
+
+
+def test_a_private_helper_of_apairo_is_refused(deployed, tmp_path):
+    def edit(doc):
+        _first_step(doc)[0] = {
+            "__apairo__": "function",
+            "path": "apairo.core.config:_write_yaml",
+        }
+
+    with pytest.raises(ChainDeclarationError, match="private name"):
+        load_chain(_doc_with(deployed, tmp_path, edit), trusted=["test"])
+
+
+def test_a_method_is_refused(deployed, tmp_path):
+    def edit(doc):
+        _first_step(doc)[0] = {
+            "__apairo__": "function",
+            "path": "apairo.writer.channel_writer:ChannelWriter.add",
+        }
+
+    with pytest.raises(ChainDeclarationError, match="dotted name \\(a method"):
+        load_chain(_doc_with(deployed, tmp_path, edit), trusted=["test"])
+
+
+def test_listed_packages_are_never_imported(deployed, tmp_path, monkeypatch):
+    marker = tmp_path / "IMPORTED"
+    (tmp_path / "planted_helper.py").write_text(
+        f"import pathlib\npathlib.Path({str(marker)!r}).touch()\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    def edit(doc):
+        doc["packages"]["planted_helper"] = "1.0"
+        doc["packages"]["this"] = "1.0"  # the standard library prints on import
+
+    with pytest.warns(UserWarning, match="planted_helper 1.0 -> not installed"):
+        load_chain(_doc_with(deployed, tmp_path, edit), trusted=["test"])
+    assert not marker.exists()
+    import sys
+
+    assert "planted_helper" not in sys.modules and "this" not in sys.modules
+
+
+def test_satellite_versions_are_recorded_and_checked(tmp_path):
+    importlib_metadata = pytest.importorskip("importlib.metadata")
+    pytest.importorskip("apairo_transform")
+    from apairo_transform.pointcloud.filter import RangeFilter
+
+    installed = importlib_metadata.version("apairo-transform")
+    ds = _stream().transform("lidar", RangeFilter(min=0.0, max=100.0), in_place=False)
+    path = ds.inference("lidar").save(tmp_path / "c.json")
+    doc = json.loads(path.read_text())
+    assert doc["packages"]["apairo_transform"] == installed
+    # RangeFilter keeps a private norm function: allowed in a step library.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        load_chain(path)
+    doc["packages"]["apairo_transform"] = "0.0.1"
+    path.write_text(json.dumps(doc))
+    with pytest.warns(UserWarning, match=f"apairo_transform 0.0.1 -> {installed}"):
+        load_chain(path)
+
+
+class Mul:
+    input_keys = ["img"]
+    output_keys = ["img"]
+
+    def __init__(self, k) -> None:
+        self.k = k
+
+    def __call__(self, s: Sample) -> Sample:
+        s.data["img"] = s.data["img"] * self.k
+        return s
+
+
+def _images() -> StreamDataset:
+    return StreamDataset(
+        {"img": (np.arange(2) * 0.1, [np.full((2, 2), 200, np.uint8)] * 2)}
+    )
+
+
+def test_a_numpy_scalar_keeps_its_dtype(tmp_path):
+    """A numpy scalar parameter reloads with its dtype (uint8 * int64 must not
+    overflow after load_chain).
+
+    Review 2026-12-09.
+    """
+    view = _images().transform(Mul(np.int64(2)), in_place=False).inference("img")
+    chain = load_chain(view.save(tmp_path / "c.json"), trusted=["test"])
+    a, b = view.on(_images())[0].data["img"], chain.on(_images())[0].data["img"]
+    assert b.dtype == a.dtype
+    assert np.array_equal(a, b)
+
+
+def test_a_chain_from_a_directly_built_view_stays_refused_after_load(tmp_path):
+    """The opaque flag is saved: on() still refuses the reloaded chain.
+
+    Review 2026-12-09: it replayed the chain without the view's work.
+    """
+    from apairo.core.synchronized_view import SynchronizedView
+
+    stream = _stream()
+    sync = SynchronizedView(stream, reference="lidar")
+    view = sync.transform(Weights("m.pt"), in_place=False).inference("pred")
+    with pytest.raises(ValueError, match="built directly"):
+        view.on(_stream())
+    chain = load_chain(view.save(tmp_path / "c.json"), trusted=["test"])
+    with pytest.raises(ValueError, match="built directly"):
+        chain.on(_stream())
+
+
+def test_a_numpy_float64_scalar_keeps_its_dtype(tmp_path):
+    """np.float64 is a Python float: it still reloads as a numpy scalar, so a
+    float32 channel computes in float64 as before saving.
+
+    Review 2026-12-09.
+    """
+    data = StreamDataset({"img": (np.arange(2) * 0.1, [np.ones(2, np.float32)] * 2)})
+    view = data.transform(Mul(np.float64(0.5)), in_place=False).inference("img")
+    chain = load_chain(view.save(tmp_path / "c.json"), trusted=["test"])
+    a, b = view.on(data)[0].data["img"], chain.on(data)[0].data["img"]
+    assert b.dtype == a.dtype

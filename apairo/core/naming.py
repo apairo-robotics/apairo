@@ -91,7 +91,12 @@ def require_frame_stem(stem: str) -> str:
 
 
 def channel_frame_files(
-    fmt: Format, directory: str | Path, meta: dict, *, label: str = "channel"
+    fmt: Format,
+    directory: str | Path,
+    meta: dict,
+    *,
+    label: str = "channel",
+    variant_suffixes: Iterable[str] = (),
 ) -> list[str] | None:
     """The frame filenames the core resolves for a channel, before its format's
     own listing -- shared by loading and ``apairo status``, so both read the
@@ -107,6 +112,10 @@ def channel_frame_files(
     - the base channel of a format with suffixed variants: the files whose
       stem holds no ``_``, which marks a variant;
     - otherwise ``None``: the format lists its own frames.
+
+    *variant_suffixes* are the suffixes of the sub-channels that share this
+    directory: an ``order``/``key`` regex does not take their files
+    (``000000_intensity.npy``) as frames of the base channel.
     """
     import re
 
@@ -122,11 +131,13 @@ def channel_frame_files(
         suffix = meta.get("suffix")
         if not suffix:
             if fmt.suffixes:
-                return [
+                # Ordered again once the variants are out: the format ordered
+                # every file, and `0_intensity` made the stems non-integer.
+                return frame_order(
                     p.name
                     for p in fmt.data_files(Path(directory))
                     if frame_stem_is_valid(p.stem)
-                ]
+                )
             return None
         # Every extension the format reads: an image's variants may be .png
         # or .jpg alike.
@@ -151,13 +162,20 @@ def channel_frame_files(
         )
     regex = re.compile(pattern)
 
-    def order_key(name: str) -> tuple[int, str]:
+    def order_key(name: str) -> tuple[tuple[int, ...], str]:
+        # Every numeric group, so `<sec>_<ms>` stems sort numerically however
+        # the millisecond field is padded.
         match = regex.search(Path(name).stem)
-        first = match.groups()[0] if (match and match.groups()) else None
-        return (int(first) if (first and first.isdigit()) else 0, name)
+        groups = match.groups() if match else ()
+        return (tuple(int(g) for g in groups if g and g.isdigit()), name)
 
+    tails = tuple(f"_{s}" for s in variant_suffixes)
     names = sorted(
-        (p.name for p in fmt.data_files(Path(directory)) if regex.search(p.stem)),
+        (
+            p.name
+            for p in fmt.data_files(Path(directory))
+            if regex.search(p.stem) and not p.stem.endswith(tails)
+        ),
         key=order_key,
     )
     if not names:

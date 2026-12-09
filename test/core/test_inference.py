@@ -312,15 +312,17 @@ def test_on_gives_the_same_outputs_from_disk_and_from_a_stream(raw):
     ds = ds.transform(Model(), in_place=False)
     deployed = ds.inference("pred")
     live = deployed.on(_stream())
-    per_sequence = len(deployed) // 2
+    disk = deployed.on(raw)
+    per_sequence = len(disk) // 2
     assert len(live) == per_sequence
-    assert _values(live) == _values(deployed)[:per_sequence]
+    assert _values(live) == _values(disk)[:per_sequence]
 
 
 def test_on_drops_filters(train):
     view = train.filter(np.array([1])).inference("pred")
     assert len(view) == 1
-    assert len(view.on(_stream())) == len(train)
+    # every lidar frame: on() ignores pose, which the chain does not read
+    assert len(view.on(_stream())) == len(LIDAR_T)
 
 
 class Frames(AbstractDataset):
@@ -352,17 +354,13 @@ def test_synchronize_ignores_the_steps_of_its_source():
     # synchronize reads raw channels: steps on its parent never apply
     view = ds.transform(Model(), in_place=False).inference("pred")
     other = _stream().transform("lidar", Scale(0.5), in_place=False)
-    np.testing.assert_allclose(_values(view.on(other)), _values(view))
+    np.testing.assert_allclose(_values(view.on(other)), _values(view.on(_stream())))
 
 
 def test_on_keeps_steps_registered_after_synchronize():
-    ds = _stream().synchronize(reference="lidar")
-    base = ds.inference(["lidar", "pose"])
     synced = _stream().synchronize(reference="lidar")
     chain = synced.transform("lidar", Scale(3.0), in_place=False).inference("lidar")
-    np.testing.assert_array_equal(
-        chain.on(_stream())[0].data["lidar"], base[0].data["lidar"] * 3
-    )
+    np.testing.assert_array_equal(chain.on(_stream())[0].data["lidar"], _lidar(0) * 3)
 
 
 def test_on_needs_the_channels_the_chain_reads(train):
@@ -431,3 +429,155 @@ def test_chain_reference_lookback_and_causality():
     lerp = _stream().synchronize(reference="pose", method={"lidar": Lerp()})
     assert lerp.inference("lidar").chain.causal is False
     assert Frames().select(["lidar"]).inference("lidar").chain.reference is None
+
+
+# ------------------------------------------------ Review 2026-12-09 (chain)
+
+
+def test_a_step_added_on_an_inference_view_reaches_on_and_inference(train):
+    """A step registered on an InferenceView applies in on() and inference().
+
+    Review 2026-12-09: it was dropped without error.
+    """
+    deployed = train.inference("pred").transform("pred", Scale(100.0), in_place=False)
+    expected = _values(deployed)
+    # on() ignores pose, which drops frame 0 of the training data only
+    assert _values(deployed.on(_stream()))[1:] == expected
+    assert _values(deployed.inference("pred")) == expected
+
+
+def test_a_step_added_on_an_inference_view_is_saved(train, tmp_path):
+    """The step added on an InferenceView survives save() and load_chain().
+
+    Review 2026-12-09.
+    """
+    from apairo.core.chain import load_chain
+
+    deployed = train.inference("pred").transform("pred", Scale(100.0), in_place=False)
+    chain = load_chain(deployed.save(tmp_path / "c.json"), trusted=["test"])
+    assert _values(chain.on(_stream()))[1:] == _values(deployed)
+
+
+def test_reference_none_on_a_root_keeps_each_sequence_clock(tmp_path):
+    """inference() on a root synchronized with reference=None gives the same
+    frames as the dataset: each sequence keeps its own reference.
+
+    Review 2026-12-09: the first sequence's reference was imposed on all.
+    Review 2026-12-09, relecture 0.11.1: the sequences' references differ here,
+    so the replay must drop the frozen one.
+    """
+    _channel(
+        tmp_path / "s1",
+        "lidar",
+        100 + np.arange(5) * 0.2,
+        [_lidar(i) for i in range(5)],
+    )
+    _channel(
+        tmp_path / "s1",
+        "cam",
+        100 + np.arange(10) * 0.1,
+        [_lidar(i) for i in range(10)],
+    )
+    _channel(
+        tmp_path / "s2",
+        "lidar",
+        200 + np.arange(10) * 0.1,
+        [_lidar(i) for i in range(10)],
+    )
+    _channel(
+        tmp_path / "s2", "cam", 200 + np.arange(5) * 0.2, [_lidar(i) for i in range(5)]
+    )
+    root = RawDataset(tmp_path, keys=["lidar", "cam"])
+    with pytest.warns(UserWarning, match="reference="):
+        ds = root.synchronize()
+    assert [v.reference for v in ds.datasets] == ["lidar", "cam"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # the replay does not warn again
+        view = ds.inference(["lidar", "cam"])
+    assert len(view) == len(ds) == 10
+    assert [view[i].timestamp for i in range(len(view))] == [
+        ds[i].timestamp for i in range(len(ds))
+    ]
+
+
+def test_inference_of_a_cache_ignores_steps_added_to_the_parent_after_cache():
+    """inference() of a cache does not replay a step added in place to the
+    parent after cache(): the cached samples never had it.
+
+    Review 2026-12-09.
+    """
+    ds = _stream().synchronize(reference="lidar")
+    cached = ds.cache()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        ds.transform("lidar", Scale(10.0), in_place=True)
+    view = cached.inference("lidar")
+    assert np.array_equal(_values(view, "lidar"), _values(cached, "lidar"))
+
+
+def _sync_streams(keys=("lidar", "pose", "cam")):
+    t = np.arange(6) * 0.1
+    streams = {
+        "lidar": (t, [np.full(2, float(i)) for i in range(6)]),
+        "pose": (t + 0.01, [np.full(2, 10.0 + i) for i in range(6)]),
+        # starts late, and silent around t = 0.2: drops frames when it counts
+        "cam": (np.array([0.301, 0.401, 0.501]), [np.zeros(2)] * 3),
+    }
+    return StreamDataset({k: streams[k] for k in keys})
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"tolerance": {"pose": 0.05}},
+        {"method": {"pose": "nearest", "cam": "nearest"}},
+        {"method": {"cam": "nearest"}, "tolerance": 0.05},
+    ],
+)
+def test_on_a_source_with_exactly_channels_needed(kw):
+    """A channel named by synchronize(method=/tolerance=) but not read by the
+    outputs is pruned from the dicts: on() a source holding channels_needed()
+    replays the chain.
+
+    Review 2026-12-09: KeyError "method maps unknown channels".
+    """
+    ds = _sync_streams().synchronize(reference="lidar", **kw)
+    view = ds.transform(Model(), in_place=False).inference("pred")
+    needed = view.chain.channels_needed()
+    assert needed == ["lidar"]
+    out = view.on(_sync_streams(tuple(needed)))
+    assert _values(out) == [2.0 * i for i in range(6)]
+
+
+def test_on_ignores_channels_the_chain_does_not_read():
+    """on() restricts the source to channels_needed(): an unread channel does
+    not drop frames, so a full recording gives the frames of a live source
+    that subscribes the needed channels only.
+
+    Review 2026-12-09: the late camera dropped frames on replay.
+    """
+    ds = _sync_streams().synchronize(
+        reference="lidar", method={"cam": "previous"}, tolerance=0.05
+    )
+    deployed = ds.transform(Model(), in_place=False).inference("pred")
+    restricted = deployed.on(_sync_streams(("lidar",)))
+    full = deployed.on(_sync_streams())
+    assert _values(full) == _values(restricted) == [2.0 * i for i in range(6)]
+    assert "cam" not in full._inner[0].data
+
+
+def test_summary_flags_channels_whose_strategy_on_ignores():
+    """The summary names the channels whose method/tolerance on() ignores.
+
+    Review 2026-12-09, relecture 0.11.1: the restriction was not announced.
+    """
+    ds = _sync_streams().synchronize(
+        reference="lidar", method={"cam": "previous"}, tolerance=0.05
+    )
+    summary = ds.transform(Model(), in_place=False).inference("pred").summary
+    flags = [e for e in summary.flags if e.where == "synchronize"]
+    assert [e.item for e in flags if "on()" in e.reason] == ["cam, pose"]
+    assert "cam, pose" in str(summary)
+    needed_only = _sync_streams(("lidar",)).synchronize(reference="lidar")
+    summary = needed_only.transform(Model(), in_place=False).inference("pred").summary
+    assert not [e for e in summary.flags if "on()" in e.reason]

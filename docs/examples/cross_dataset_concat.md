@@ -41,7 +41,7 @@ ds_goose = (
 )
 
 ds_kitti = (
-    SemanticKittiDataset("/data/semantic_kitti", keys=["lidar", "trav_gt"], split="train")
+    SemanticKittiDataset("/data/semantic_kitti", keys=["lidar", "trav_gt"], sequences=["00", "01", "02"])
     .transform("lidar", normalize_intensity(mean=0.41, std=0.18))
 )
 ```
@@ -62,10 +62,14 @@ print(f"Keys         : {ds_train.keys}")  # ["lidar", "trav_gt"]
 ## DataLoader
 
 ```python
-loader = DataLoader(ds_train, batch_size=8, shuffle=True, num_workers=4)
+def collate(samples):
+    # one array per frame: point clouds have a variable number of points
+    return {key: [s.data[key] for s in samples] for key in ("lidar", "trav_gt")}
+
+loader = DataLoader(ds_train, batch_size=8, shuffle=True, num_workers=4, collate_fn=collate)
 ```
 
-`ds_train` is a standard PyTorch dataset; no adapter needed.
+`ds_train` is a standard PyTorch dataset. A `Sample` is not a `Mapping`, so torch's default collate raises `TypeError`: pass a `collate_fn`.
 
 !!! note "Prerequisite"
     Run the per-dataset traversability preprocessors first so that `trav_gt` (RELLIS / SemanticKITTI) and `trav_label` (GOOSE) exist on disk.  See [Preprocessing](../preprocessing.md).

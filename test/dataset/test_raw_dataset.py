@@ -10,6 +10,7 @@ both the single-sequence and the multi-sequence (root) paths.
 
 import logging
 import os
+import warnings
 
 import numpy as np
 import pytest
@@ -743,3 +744,279 @@ def test_root_of_declared_only_sequences(tmp_path):
     ds = RawDataset(root, keys=["rows"])
     assert ds.sequence_ids == ["demo_a", "demo_b"]
     assert len(ds) == 6
+
+
+# ── roots: indexing, calibration, manifest, declared containers ──────────────
+# (Review 2026-12-09)
+
+
+def _two_seq_root(tmp_path, lengths=(5, 5)):
+    root = tmp_path / "root"
+    for n, (name, base) in zip(lengths, (("s1", 100), ("s2", 200)), strict=True):
+        _make_npys_channel(
+            root / name,
+            "lidar",
+            [np.array([base + i]) for i in range(n)],
+            np.arange(n) * 0.1,
+        )
+    return root
+
+
+def test_root_sequence_tuple_index_is_local_to_the_sequence(tmp_path):
+    """ds['s2', i] is frame i of s2, as ds.sequence('s2')[i]; negative counts
+    from its end. Review 2026-12-09 (CORE-14)."""
+    ds = RawDataset(_two_seq_root(tmp_path, (3, 5)))
+    assert ds["s2", 3].data["lidar"].tolist() == [203]
+    assert ds["s2", -1].data["lidar"].tolist() == [204]
+    assert ds["s1", 1].data["lidar"].tolist() == [101]
+    with pytest.raises(IndexError):
+        ds["s1", 3]
+
+
+def _tf(x):
+    m = np.eye(4)
+    m[0, 3] = x
+    return m
+
+
+def test_root_calibration_reads_root_file_and_warns_on_conflict(tmp_path):
+    """A calibration.yaml at the root is read; an edge that differs between
+    sequences warns instead of the last one silently winning. Review 2026-12-09
+    (CORE-17)."""
+    from apairo.core.config import register_static_transform
+
+    root = _two_seq_root(tmp_path)
+    register_static_transform(root / "s1", "base_link", "lidar", _tf(1.0))
+    register_static_transform(root / "s2", "base_link", "lidar", _tf(2.0))
+    register_static_transform(root, "base_link", "camera", _tf(5.0))
+    ds = RawDataset(root)
+    with pytest.warns(UserWarning, match="base_link_to_lidar"):
+        cal = ds.calibration
+    assert "base_link_to_camera" in cal
+    assert ds.sequence_ids == ["s1", "s2"]
+    assert ds.sequences[0].calibration.get_tf("lidar", "base_link")[0, 3] == 1.0
+
+
+def test_init_again_keeps_the_manifest_name(tmp_path, monkeypatch):
+    """Re-running init without a name keeps the manifest's name, and from the
+    root ('.') defaults to the directory name. Review 2026-12-09 (CORE-03)."""
+    root = _two_seq_root(tmp_path)
+    RawDataset.init(root, name="campaign_7")
+    RawDataset.init(root)
+    assert RawDataset(root).name == "campaign_7"
+    fresh = tmp_path / "other" / "my_data"
+    (tmp_path / "other").mkdir()
+    fresh.mkdir()
+    for n in ("s1", "s2"):
+        _make_npys_channel(fresh / n, "lidar", [np.zeros(1)] * 2, np.arange(2) * 0.1)
+    monkeypatch.chdir(fresh)
+    RawDataset.init(".")
+    assert RawDataset(fresh).name == "my_data"
+
+
+def test_bootstrap_does_not_overwrite_a_config_written_meanwhile(tmp_path):
+    """The bootstrap writes under the lock and re-reads: a channel registered
+    by another process during detection survives. Review 2026-12-09 (CORE-08)."""
+    seq = tmp_path / "seq"
+    _make_npys_channel(seq, "lidar", [np.zeros(2)] * 3, np.arange(3) * 0.1)
+
+    class Slow(RawDataset):
+        def _bootstrap_config(self, d):
+            cfg = super()._bootstrap_config(d)
+            write_config(
+                d,
+                {
+                    "version": 1,
+                    "channels": {
+                        **cfg["channels"],
+                        "ground": {"loader": "npys", "kind": "raw"},
+                    },
+                },
+            )
+            return cfg
+
+    Slow(seq)
+    assert (
+        "ground"
+        in yaml.safe_load((seq / CONFIG_DIR / "channels.yaml").read_text())["channels"]
+    )
+
+
+def test_root_of_declared_containers_loads_every_demonstration(tmp_path):
+    """A root whose demonstrations are bare .h5 folders loads them all with an
+    external declare=, whether or not one was opened alone before. Review
+    2026-12-09 (CORE-35)."""
+    import shutil
+    from pathlib import Path
+
+    mini = next((Path(__file__).parent.parent / "assets/mini_reassemble").glob("*.h5"))
+    demos = tmp_path / "demos"
+    for n in ("demo-a", "demo-b", "demo-c"):
+        (demos / n).mkdir(parents=True)
+        shutil.copy(mini, demos / n / f"{n}.h5")
+    RawDataset(demos / "demo-a", declare="reassemble", keys=["force"])
+    ds = RawDataset(demos, declare="reassemble", keys=["force"])
+    assert ds.sequence_ids == ["demo-a", "demo-b", "demo-c"]
+    assert not (demos / CONFIG_DIR / "channels.yaml").exists()
+
+
+def _suffixed_sequence(seq):
+    from apairo.core.config import register_raw_channel
+
+    d = seq / "velodyne"
+    d.mkdir(parents=True)
+    for i in range(2):
+        for tag in ("", "_intensity", "_raw_intensity"):
+            np.save(d / f"{i:06d}{tag}.npy", np.zeros(3, np.float32))
+    np.savetxt(d / "timestamps.txt", np.arange(2.0))
+    register_raw_channel(seq, "velodyne", "npys")
+    register_raw_channel(
+        seq, "velodyne_intensity", "npys", directory="velodyne", suffix="intensity"
+    )
+    register_raw_channel(
+        seq,
+        "velodyne_raw_intensity",
+        "npys",
+        directory="velodyne",
+        suffix="raw_intensity",
+    )
+    return d
+
+
+def test_purge_of_a_suffixed_channel_keeps_what_it_does_not_own(tmp_path):
+    """Review 2026-12-09: purging ``intensity`` removes only its own frames, not
+    ``raw_intensity`` frames not a sibling whose suffix ends the same way."""
+    from apairo.core.config import remove_channel
+
+    d = _suffixed_sequence(tmp_path / "seq")
+    remove_channel(tmp_path / "seq", "velodyne_intensity", data=True)
+    left = sorted(p.name for p in d.iterdir())
+    assert "000000_intensity.npy" not in left
+    assert "000000_raw_intensity.npy" in left
+
+
+def test_purge_of_a_base_channel_refuses_while_suffixed_ones_share_it(tmp_path):
+    """Review 2026-12-09: purging a base channel must not delete the files of the
+    suffixed sub-channels declared in its directory; it refuses and names them."""
+    from apairo.core.config import channel_dependents, read_config, remove_channel
+
+    seq = tmp_path / "seq"
+    d = _suffixed_sequence(seq)
+    channels = read_config(seq)["channels"]
+    assert channel_dependents(channels, "velodyne") == [
+        "velodyne_intensity",
+        "velodyne_raw_intensity",
+    ]
+    with pytest.raises(ValueError, match="velodyne_intensity"):
+        remove_channel(seq, "velodyne", data=True)
+    assert (d / "000000_intensity.npy").exists()
+    assert "velodyne" in read_config(seq)["channels"]
+
+
+def test_root_with_stray_folder_of_files_stays_a_root(tmp_path):
+    """Review 2026-12-09 (core-datasets#7): a folder of files beside the
+    sequences does not turn the root into a sequence nor write a channels.yaml."""
+    root = tmp_path / "root"
+    _make_sequence(root / "seq_a", n_lidar=3)
+    _make_sequence(root / "seq_b", n_lidar=2)
+    (root / "calib").mkdir()
+    np.save(root / "calib" / "K.npy", np.eye(3))
+    ds = RawDataset(root)
+    assert len(ds.sequences) == 2
+    assert not (root / CONFIG_DIR / "channels.yaml").exists()
+
+
+def _root_with_crossed_rates(root):
+    for name, (p_lidar, p_cam) in {"s1": (0.10001, 0.1), "s2": (0.1, 0.10001)}.items():
+        seq = root / name
+        n = 50
+        _make_npys_channel(
+            seq, "lidar", [np.zeros(1)] * n, 100 + np.arange(n) * p_lidar
+        )
+        _make_npys_channel(
+            seq, "camera", [np.zeros(1)] * n, 100.03 + np.arange(n) * p_cam
+        )
+        _write_channels(seq, {"lidar": "npys", "camera": "npys"})
+
+
+def test_root_synchronize_warns_when_default_references_differ(tmp_path):
+    """Review 2026-12-09, relecture 0.11.1: each sequence keeps its own default
+    reference (the 0.11.0 rule), and one warning says to pass reference=."""
+    _root_with_crossed_rates(tmp_path / "root")
+    with pytest.warns(UserWarning, match="reference=") as caught:
+        view = RawDataset(tmp_path / "root").synchronize()
+    assert [v.reference for v in view.datasets] == ["lidar", "camera"]
+    assert len([w for w in caught if "reference=" in str(w.message)]) == 1
+
+
+def test_a_listed_sequence_missing_on_disk_is_a_config_error(root_dataset):
+    """Review 2026-12-09: a listed but absent sequence was skipped silently."""
+    from apairo.core.config import ConfigError
+
+    root = root_dataset[0] if isinstance(root_dataset, tuple) else root_dataset
+    _write_manifest(root, "x", ["seq_a", "seq_b", "ghost"])
+    with pytest.raises(ConfigError, match="ghost"):
+        RawDataset(root)
+
+
+def test_declared_sequence_with_nested_channel_groups_is_a_sequence(tmp_path):
+    """Review 2026-12-09, relecture 0.11.1: channel groups (camera/left) under a
+    sequence whose apairo.yaml points into them are channels, not sequences."""
+    seq = tmp_path / "nested"
+    t = np.arange(4) * 0.1
+    for name in ("camera/left", "camera/right", "lidar/top", "lidar/front", "imu"):
+        _make_npys_channel(seq, name, [np.full(2, float(i)) for i in range(4)], t)
+    (seq / "apairo.yaml").write_text(
+        "version: 1\n"
+        "channels:\n"
+        "  cam_left: {loader: npys, directory: camera/left}\n"
+        "  cam_right: {loader: npys, directory: camera/right}\n"
+        "  lidar_top: {loader: npys, directory: lidar/top}\n"
+        "  lidar_front: {loader: npys, directory: lidar/front}\n"
+    )
+    ds = RawDataset(seq)
+    assert not ds._is_root
+    assert {"cam_left", "cam_right", "lidar_top", "lidar_front"} <= set(ds.keys)
+    assert not (seq / "camera" / CONFIG_DIR).exists()
+    assert not (seq / "lidar" / CONFIG_DIR).exists()
+
+
+def test_manifest_sequences_filter_the_root(root_dataset):
+    """Review 2026-12-09, relecture 0.11.1: `sequences` in dataset.yaml filters
+    the root, as in 0.11.0; only `apairo check` reports an unlisted folder."""
+    import warnings
+
+    root, _, len_b = root_dataset
+    _write_manifest(root, "x", ["seq_b"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ds = RawDataset(root)
+    assert [s.name for s in ds.sequences] == ["seq_b"]
+    assert len(ds) == len_b
+
+    from apairo.core.config import verify_manifest
+
+    assert any("'seq_a' is on disk but not listed" in i for i in verify_manifest(root))
+
+
+def test_root_synchronize_same_default_reference_does_not_warn(tmp_path):
+    """Review 2026-12-09, relecture 0.11.1: no warning when every sequence
+    picks the same reference, nor when reference= is given."""
+    _root_with_crossed_rates(tmp_path / "root")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        view = RawDataset(tmp_path / "root").synchronize(reference="lidar")
+    assert [v.reference for v in view.datasets] == ["lidar", "lidar"]
+
+
+def test_verify_manifest_checks_sequences(root_dataset):
+    """Review 2026-12-09: verify_manifest looked at nothing of `sequences`."""
+    from apairo.core.config import verify_manifest
+
+    root = root_dataset[0] if isinstance(root_dataset, tuple) else root_dataset
+    _write_manifest(root, "x", ["seq_b", "ghost"])
+    issues = " ".join(verify_manifest(root))
+    assert "'ghost' is listed but is not a directory" in issues
+    assert "'seq_a' is on disk but not listed" in issues
+    _write_manifest(root, "x", [0, 1])
+    assert "must be a list of directory names" in " ".join(verify_manifest(root))

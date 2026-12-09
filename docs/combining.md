@@ -114,7 +114,7 @@ The split is positional (first 80% of sequences -> train, etc.) rather than rand
 
 Every apairo dataset implements `__getitem__` and `__len__`, which is all PyTorch's `DataLoader` needs for map-style loading. No wrapper required.
 
-`DataLoader` returns a list of `Sample` objects by default — provide a `collate_fn` to produce batched tensors:
+`Sample` is deliberately not a `Mapping`, so torch's default collate raises `TypeError` as soon as `batch_size` is not `None`. Always provide a `collate_fn`, for instance to produce batched tensors:
 
 ```python
 from torch.utils.data import DataLoader
@@ -148,7 +148,7 @@ class MyTartanDataset(apairo.TartanKittiDataset, IterableDataset):
     pass
 
 ds = MyTartanDataset("/data/tartan/seq", keys=["velodyne_0"])
-loader = DataLoader(ds, batch_size=1, num_workers=0)
+loader = DataLoader(ds, batch_size=1, num_workers=0, collate_fn=collate)  # collate: as above
 ```
 
 The one-line subclass is intentional -- you own this integration point and can add custom `collate_fn`, worker init, or sampling logic without touching the library.

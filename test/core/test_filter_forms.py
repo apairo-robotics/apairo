@@ -62,3 +62,9 @@ def test_a_channel_published_by_a_transform_can_be_filtered_on(ds):
     assert derived.filter("b", lambda v: v[0] >= 20).indices.tolist() == [2, 3]
     with pytest.raises(KeyError, match="no channel 'nope'"):
         derived.filter("nope", lambda v: True)
+
+
+@pytest.mark.parametrize("form", [range(1, 3), (1, 2)])
+def test_a_range_or_tuple_of_indices_is_a_selection(ds, form):
+    """Review 2026-12-09: the slice refusal recommends filter(range(a, b))."""
+    assert ds.filter(form).indices.tolist() == [1, 2]

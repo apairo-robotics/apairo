@@ -544,6 +544,23 @@ def test_alias_command_remove(raw_root):
     assert "alias" not in read_config(raw_root / "seq_a")["channels"]["lidar"]
 
 
+def test_alias_command_respects_an_alias_the_declaration_gives(raw_root, capsys):
+    """Review 2026-12-09: a public name held by apairo.yaml is refused by name,
+    and so is editing, from the registry, an alias the declaration owns."""
+    from apairo import RawDataset
+
+    (raw_root / "apairo.yaml").write_text(
+        "version: 1\nchannels:\n  imu:\n    alias: motion\n"
+    )
+    _run(["init", str(raw_root)])
+    capsys.readouterr()
+    assert _run(["alias", "lidar", "motion", "--path", str(raw_root)]) == 1
+    assert "apairo.yaml" in capsys.readouterr().err
+    assert _run(["alias", "imu", "--remove", "--path", str(raw_root)]) == 1
+    assert "apairo.yaml" in capsys.readouterr().err
+    assert "motion" in RawDataset(raw_root / "seq_a").keys  # still loads
+
+
 def test_alias_command_unknown_channel_errors(raw_root):
     _run(["init", str(raw_root)])
     assert _run(["alias", "nope", "x", "--path", str(raw_root)]) == 1
@@ -612,6 +629,48 @@ def test_channel_remove_purge_deletes_data(raw_root):
     )
     for s in ("seq_a", "seq_b"):
         assert not (raw_root / s / "imu").exists()  # data gone
+
+
+def _table_folder(tmp_path):
+    """A folder of two CSV tables, each a channel with ``directory: .``."""
+    root = tmp_path / "tables"
+    root.mkdir()
+    for name in ("a", "b"):
+        (root / f"{name}.csv").write_text("t,x\n0,1\n1,2\n")
+    return root
+
+
+def test_channel_remove_purge_deletes_a_table_of_a_shared_folder(tmp_path, capsys):
+    """Review 2026-12-09: ``--purge`` on a ``directory: .`` table deletes its
+    file, not the folder or its neighbours, and says so."""
+    root = _table_folder(tmp_path)
+    (root / ".apairo").mkdir()
+    (root / ".apairo" / "channels.yaml").write_text(
+        "version: 1\nchannels:\n"
+        "  a: {loader: csv, directory: ., array_file: a.csv}\n"
+        "  b: {loader: csv, directory: ., array_file: b.csv}\n"
+    )
+    assert (
+        _run(["channel", "remove", "a", "--path", str(root), "--purge", "--yes"]) == 0
+    )
+    assert "(data deleted)" in capsys.readouterr().out
+    assert not (root / "a.csv").exists() and (root / "b.csv").exists()
+
+
+def test_channel_remove_purge_says_when_it_deleted_nothing(tmp_path, capsys):
+    """Review 2026-12-09: no "data deleted" when no file was removed."""
+    root = _table_folder(tmp_path)
+    (root / ".apairo").mkdir()
+    (root / ".apairo" / "channels.yaml").write_text(
+        "version: 1\nchannels:\n  a: {loader: csv, directory: .}\n"
+    )
+    assert (
+        _run(["channel", "remove", "a", "--path", str(root), "--purge", "--yes"]) == 0
+    )
+    cap = capsys.readouterr()
+    assert "data deleted" not in cap.out
+    assert "deleted nothing" in cap.err
+    assert (root / "a.csv").exists()
 
 
 def test_channel_remove_raw_aborts_without_confirmation(raw_root, monkeypatch):
@@ -959,3 +1018,45 @@ def test_loading_over_a_broken_sidecar_names_the_file(tmp_path, text):
     (seq / ".apairo" / "channels.yaml").write_text(text)
     with pytest.raises(ConfigError, match="channels.yaml"):
         RawDataset(seq)
+
+
+def test_declare_key_hint_reads_sec_fraction_stems_as_one_clock(tmp_path, capsys):
+    """Review 2026-12-09: ``<sec>.<fraction>`` stems get a two-group key that
+    reads the epoch, not the fraction alone as a clock."""
+    from PIL import Image
+
+    from apairo.dataset.raw import RawDataset
+
+    seq = tmp_path / "seq"
+    cam = seq / "cam"
+    cam.mkdir(parents=True)
+    names = ["1305031101.875304", "1305031101.975304", "1305031102.075304"]
+    for i, n in enumerate(names):
+        Image.fromarray(np.full((4, 4), i, np.uint8)).save(cam / f"{n}.png")
+    assert _run(["declare", str(seq)]) == 0
+    ds = RawDataset(seq)
+    ts = np.asarray(ds.timestamps["cam"])
+    assert np.allclose(ts, [float(n) for n in names])
+    assert [int(np.asarray(ds.loaders["cam"][i])[0, 0]) for i in range(3)] == [0, 1, 2]
+
+
+def test_declare_quotes_names_yaml_reads_as_non_strings(tmp_path):
+    """Review 2026-12-09 (core-cli#5): channel directories named 0, 2011_09_26
+    or yes are written quoted, so the scaffold reads back and loads."""
+    import yaml
+
+    from apairo.dataset.raw import RawDataset
+
+    seq = tmp_path / "seq"
+    for name in ("0", "2011_09_26", "yes", "caméra", "lidar"):
+        d = seq / name
+        d.mkdir(parents=True)
+        for i in range(3):
+            np.save(d / f"{i:06d}.npy", np.zeros((2, 3), np.float32))
+        np.savetxt(d / "timestamps.txt", 1.7e9 + np.arange(3) * 0.1, fmt="%.6f")
+    assert _run(["declare", str(seq)]) == 0
+    text = (seq / "apairo.yaml").read_bytes()
+    assert text.isascii()
+    channels = yaml.safe_load(text)["channels"]
+    assert set(channels) == {"0", "2011_09_26", "yes", "caméra", "lidar"}
+    assert set(RawDataset(seq).keys) == set(channels)

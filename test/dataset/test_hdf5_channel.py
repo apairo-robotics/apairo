@@ -208,6 +208,20 @@ def test_reassemble_declaration_ships_by_name(tmp_path):
     assert len(frames) == 60 and frames[0].data["joints"].shape == (7,)
 
 
+def test_reassemble_declaration_gives_the_stored_quaternion_order():
+    """Review 2026-12-09: REASSEMBLE stores the pose as x y z qw qx qy qz; the
+    shipped declaration must say so, not x y z qx qy qz qw."""
+    from importlib import resources
+
+    text = (
+        resources.files("apairo.dataset.declarations")
+        .joinpath("reassemble.yaml")
+        .read_text(encoding="utf-8")
+    )
+    line = next(ln for ln in text.splitlines() if ln.lstrip().startswith("pose:"))
+    assert "x y z qw qx qy qz" in line
+
+
 def test_status_and_check_read_a_container_through_a_declaration(tmp_path, capsys):
     # No .apairo and no channel directory: --declare alone makes it a sequence,
     # and reading it writes nothing.

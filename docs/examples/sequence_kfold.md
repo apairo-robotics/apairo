@@ -55,8 +55,10 @@ for fold_idx, val_order in enumerate(folds):
     ds_train = ds_filtered.filter_sequences(seq_ids[train_order].tolist())
     ds_val   = ds_filtered.filter_sequences(seq_ids[val_order].tolist())
 
-    train_loader = DataLoader(ds_train, batch_size=4, shuffle=True)
-    val_loader   = DataLoader(ds_val,   batch_size=4, shuffle=False)
+    # collate: your function turning a list of Sample into a batch
+    # (torch's default collate raises TypeError on Sample)
+    train_loader = DataLoader(ds_train, batch_size=4, shuffle=True,  collate_fn=collate)
+    val_loader   = DataLoader(ds_val,   batch_size=4, shuffle=False, collate_fn=collate)
 
     # ... model.fit(train_loader, val_loader) ...
 ```

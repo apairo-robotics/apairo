@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 from apairo.core.config import (
     DECLARATION_FILE,
@@ -190,19 +191,58 @@ def _keyed_clock(channel_dir: Path, meta: dict, files: list[str] | None):
         return None
 
 
+def _key_file_issues(
+    ch: str, cdir: Path, meta: dict, key: dict, cache: dict | None
+) -> list[str]:
+    """What loading refuses in a ``key: {file: ...}`` clock: a sidecar that
+    cannot be read, holds a value that is not finite, goes back, or does not
+    give one value per frame."""
+    from apairo.core.keys import parse_filename_key
+
+    try:
+        clock = parse_filename_key([], key, directory=cdir)
+    except Exception as exc:
+        return [f"channel '{ch}': key file '{key['file']}': {exc}; loading refuses it"]
+    where = f"key file '{key['file']}'"
+    if not np.all(np.isfinite(clock)):
+        return [
+            f"channel '{ch}': {where} holds a timestamp that is not a finite "
+            f"number; loading refuses it"
+        ]
+    if clock.size > 1 and np.any(np.diff(clock) < 0):
+        row = int(np.flatnonzero(np.diff(clock) < 0)[0]) + 1
+        return [
+            f"channel '{ch}': {where} is not ascending (frame {row} is at "
+            f"{clock[row]}, after {clock[row - 1]}); loading refuses it"
+        ]
+    n_frames = _frame_facts(cdir, meta, meta.get("loader"), cache)[0].frames
+    if n_frames is not None and n_frames != len(clock):
+        return [
+            f"channel '{ch}': {n_frames} frame(s) but {len(clock)} value(s) in "
+            f"{where} -- every frame needs exactly one; loading refuses this channel"
+        ]
+    return []
+
+
 def _clock_coverage_issues(
     seq_dir: Path, cfg: dict, cache: dict | None = None
 ) -> list[str]:
     """A channel with no clock at all, or whose clock -- its own
     ``timestamps.txt``, or the one it borrows with ``timestamps_from`` -- does not
     hold one timestamp per frame. Loading refuses both; ``check`` says so before
-    anyone tries. A declarative ``key`` is left to loading, which parses it."""
+    anyone tries. A ``key: {file: ...}`` clock is read as loading reads it; a
+    ``key: {name: ...}`` one is parsed by loading, which sorts it."""
     alias_to_real = {m.get("alias"): k for k, m in cfg.items() if isinstance(m, dict)}
     issues: list[str] = []
     for ch, meta in sorted(cfg.items()):
-        if not isinstance(meta, dict) or meta.get("key"):
+        if not isinstance(meta, dict):
             continue
         cdir = seq_dir / str(meta.get("directory", ch))
+        key = meta.get("key")
+        if key:
+            if isinstance(key, dict) and "file" in key and cdir.is_dir():
+                issues += _key_file_issues(ch, cdir, meta, key, cache)
+            continue
         if not cdir.is_dir():
             continue
         problem = _timestamps_problem(cdir)
@@ -473,7 +513,6 @@ def _build_profiled_status(path: Path, cls) -> dict:
     runs its generic per-directory census on those resolved paths.  Neither side
     re-derives the other's job (mapping vs counting)."""
     inv = cls.inventory(path)
-    prefix = Path(*inv["layout"]["fixed"]) if inv["layout"]["fixed"] else Path()
     sequences = inv["sequences"]
     raw_channels = inv["raw"]["channels"]
 
@@ -481,16 +520,18 @@ def _build_profiled_status(path: Path, cls) -> dict:
     preprocess = {k: v.get("loader", "?") for k, v in inv["preprocess"].items()}
 
     # Census (frames) over the resolved per-sequence directories.
-    def _chan_dir(seq: str, subdir: str) -> Path:
-        return path / prefix / seq / subdir
+    def _count(seq: str, subdir: str) -> int:
+        return sum(
+            _count_files(d) for d in cls.sequence_channel_dirs(path, seq, subdir)
+        )
 
     events = 0
     for seq in sequences:
         for c in raw_channels.values():
             if c["present"] and not c["sequence_file"]:
-                events += _count_files(_chan_dir(seq, c["dir"]))
+                events += _count(seq, c["dir"])
         for key in inv["preprocess"]:
-            events += _count_files(_chan_dir(seq, key))
+            events += _count(seq, key)
 
     issues = [
         f"raw channel '{k}' declared in {cls.__name__} profile but not found on disk"
@@ -523,8 +564,10 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
     inv = cls.inventory(path)
     if seq_id not in inv["sequences"]:
         return None
-    prefix = Path(*inv["layout"]["fixed"]) if inv["layout"]["fixed"] else Path()
-    seq_base = path / prefix / seq_id
+
+    def _chan_dir(subdir: str) -> Path:
+        found = cls.sequence_channel_dirs(path, seq_id, subdir)
+        return found[0] if found else path / seq_id / subdir
 
     channels: dict = {}
     present = [k for k, c in inv["raw"]["channels"].items() if c["present"]]
@@ -542,7 +585,7 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
         if loader is None:
             if not c["sequence_file"]:
                 channels[key] = _channel_detail_dir(
-                    seq_base / c["dir"], {"loader": c["loader"], "kind": "raw"}
+                    _chan_dir(c["dir"]), {"loader": c["loader"], "kind": "raw"}
                 )
             continue
         first = np.asarray(loader[0]) if len(loader) else None
@@ -560,7 +603,7 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
         }
     for key, meta in inv["preprocess"].items():
         channels[key] = _channel_detail_dir(
-            seq_base / key, {**meta, "kind": "preprocess"}
+            _chan_dir(key), {**meta, "kind": "preprocess"}
         )
 
     starts = [c["span"][0] for c in channels.values() if c["span"]]
@@ -1005,8 +1048,16 @@ version: 1
 channels:"""
 
 
-def _yaml_channel_key(name: str) -> str:
-    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else f'"{name}"'
+def _yaml_scalar(name: str) -> str:
+    """*name* as a YAML scalar that reads back as the same string.
+
+    A bare word is kept bare unless YAML would resolve it to a non-string
+    (``0``, ``2011_09_26``, ``yes``, ``null``). Anything else is a JSON string,
+    which YAML reads as double-quoted and which stays ASCII-only whatever the
+    locale the file is read in."""
+    if re.fullmatch(r"[A-Za-z0-9_-]+", name) and isinstance(yaml.safe_load(name), str):
+        return name
+    return json.dumps(name)
 
 
 def _declare_key_hint(channel_dir: Path, fmt: Format) -> str | None:
@@ -1034,6 +1085,22 @@ def _declare_key_hint(channel_dir: Path, fmt: Format) -> str | None:
         return (
             "    # key: {name: '<regex, one capture group>'}"
             "   # no timestamps.txt -- declare the clock"
+        )
+    # <sec>.<fraction> (or <sec>_<fraction>): the last digit run is the
+    # fraction, not an epoch. Two groups combine as float("<sec>.<fraction>"),
+    # whatever the width of the fraction.
+    two = re.search(r"(\d+)[._](\d+)(\D*)$", stems[0])
+    if two is not None and two.start(2) == m.start(1):
+        pattern = "(\\d+)[._](\\d+)" + re.escape(m.group(2)) + "$"
+        n, unit = epoch_unit(two.group(1))
+        if unit is None:
+            return (
+                f"    # key: {{name: '{pattern}'}}"
+                "   # two digit runs per stem -- check how they combine"
+            )
+        return (
+            f"    key: {{name: '{pattern}'}}"
+            f"   # <sec>.<fraction> stems, {n}-digit seconds -- verify"
         )
     n, unit = epoch_unit(m.group(1))
     pattern = "(\\d+)" + re.escape(m.group(2)) + "$"
@@ -1093,12 +1160,12 @@ def cmd_declare(args: argparse.Namespace) -> int:
 
     lines = [_DECLARE_HEADER]
     for name, (loader, d, location) in channels.items():
-        lines.append(f"  {_yaml_channel_key(name)}:")
+        lines.append(f"  {_yaml_scalar(name)}:")
         lines.append(f"    loader: {loader}")
         if "directory" in location:
-            lines.append(f'    directory: "{location["directory"]}"')
+            lines.append(f"    directory: {_yaml_scalar(location['directory'])}")
         if "array_file" in location:
-            lines.append(f"    array_file: {location['array_file']}")
+            lines.append(f"    array_file: {_yaml_scalar(location['array_file'])}")
         lines.append("    # alias: <public name at load time>")
         fmt = get_format(loader)
         try:
@@ -1114,7 +1181,7 @@ def cmd_declare(args: argparse.Namespace) -> int:
         print(text, end="")
         return 0
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text)
+    out.write_text(text, encoding="utf-8")
     where = "applies to every sequence; " if is_root else ""
     print(f"wrote {out}  ({len(channels)} channel(s) -- {where}a scaffold; edit it)")
     return 0
@@ -1201,7 +1268,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         print(f"Not a directory: {src}", file=sys.stderr)
         return 2
     try:
-        ds: Any = RawDataset(src, keys=args.keys) if args.keys else RawDataset(src)
+        ds: Any = RawDataset(src, keys=args.keys or None, declare=args.declare)
         if args.sequences:
             ds = ds.filter_sequences(args.sequences)
         out = ds.export(args.dest, overwrite=args.overwrite, link=args.link)
@@ -1229,6 +1296,32 @@ def _alias_targets(path: Path, channel: str) -> list[Path]:
     ]
 
 
+def _declared_alias_clash(seq: Path, channel: str, alias: str | None) -> str | None:
+    """Why an alias for *channel* cannot be set or cleared from the registry: a
+    declaration (``apairo.yaml``, which loading lays over ``channels.yaml``)
+    already gives the channel its alias, or gives *alias* to another channel."""
+    for decl in (declaration_path(seq), inherited_declaration(seq)):
+        if decl is None or not Path(decl).is_file():
+            continue
+        try:
+            declared = read_declaration(decl)
+        except ValueError:
+            continue
+        mine = declared.get(channel, {}).get("alias")
+        if mine:
+            return (
+                f"'{channel}' takes its alias '{mine}' from {decl}, which "
+                f"`apairo alias` does not edit; change it there"
+            )
+        for other, meta in declared.items():
+            if alias and other != channel and meta.get("alias") == alias:
+                return (
+                    f"'{alias}' is already the alias of '{other}', declared in "
+                    f"{decl}; change it there"
+                )
+    return None
+
+
 def cmd_alias(args: argparse.Namespace) -> int:
     path = Path(args.path).expanduser()
     if not path.is_dir():
@@ -1254,11 +1347,16 @@ def cmd_alias(args: argparse.Namespace) -> int:
     clashes = [
         (seq, msg)
         for seq in targets
-        if (msg := alias_conflict(seq, args.channel, new_alias, force=args.force))
+        if (
+            msg := _declared_alias_clash(seq, args.channel, new_alias)
+            or alias_conflict(seq, args.channel, new_alias, force=args.force)
+        )
     ]
     if clashes:
         for seq, msg in clashes:
             print(f"cannot alias in '{seq.name}': {msg}", file=sys.stderr)
+        if any("change it there" in msg for _, msg in clashes):
+            return 1  # a declaration holds it: the message says where to edit
         directory = any("directory name" in msg for _, msg in clashes)
         print(
             "Pick another name"
@@ -1340,7 +1438,7 @@ def cmd_channel_remove(args: argparse.Namespace) -> int:
     if dependents:
         print(
             f"warning: '{args.channel}' is still referenced by "
-            f"{', '.join(sorted(dependents))} (timestamps_from/sources).",
+            f"{', '.join(sorted(dependents))} (timestamps_from/sources/shared directory).",
             file=sys.stderr,
         )
     if is_raw:
@@ -1361,18 +1459,31 @@ def cmd_channel_remove(args: argparse.Namespace) -> int:
             print("aborted")
             return 1
 
+    deleted: list[Path] = []
     try:
         if profiled is not None:
-            profiled.remove_channel(path, args.channel, data=args.purge)
+            profiled.remove_channel(
+                path, args.channel, data=args.purge, deleted=deleted
+            )
         else:
             for seq in targets:
-                remove_channel(seq, args.channel, data=args.purge)
+                remove_channel(seq, args.channel, data=args.purge, deleted=deleted)
     except (ValueError, KeyError, FileNotFoundError, TimeoutError) as exc:
         print(f"channel remove failed: {exc}", file=sys.stderr)
         return 1
 
-    suffix = " (data deleted)" if args.purge else ""
+    suffix = ""
+    if args.purge:
+        suffix = " (data deleted)" if deleted else " (no data found to delete)"
     print(f"removed channel '{args.channel}' from {where}{suffix}")
+    if args.purge and not deleted:
+        print(
+            f"warning: --purge deleted nothing: the data of '{args.channel}' is "
+            f"not stored under a path apairo can attribute to it alone (a "
+            f"folder shared with other channels, or a suffixed channel with no "
+            f"matching file); remove it by hand if it is not wanted.",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -1600,6 +1711,13 @@ def _build_parser(plugin_names) -> argparse.ArgumentParser:
         nargs="+",
         metavar="CHANNEL",
         help="channels to include (default: all)",
+    )
+    p_export.add_argument(
+        "--declare",
+        metavar="FILE|NAME",
+        help="read the dataset through this external declaration -- a file, or "
+        "the name of one that ships with apairo; it is folded into the copy's "
+        "channels.yaml (the in-tree apairo.yaml is always read)",
     )
     p_export.add_argument(
         "--sequences",

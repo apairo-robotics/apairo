@@ -130,6 +130,10 @@ frames = demo.synchronize(
 frames[200].data["hand"].shape                    # (480, 640, 3)
 ```
 
+The `pose` columns are stored `x y z qw qx qy qz`. Reorder columns 3 to 6 to
+`[4, 5, 6, 3]` (`qx qy qz qw`) before converting to a rotation with a
+convention that expects the scalar last.
+
 A video stored as a file of its own (`.mp4`, `.mkv`, ...) is the `video`
 format: a channel directory holding one video file, detected like any other,
 with `key: {pts: true}` for the clock its presentation timestamps give.

@@ -191,13 +191,16 @@ Identity for a dataset **root** (the parent of several sequence directories).
 version: 1
 class: Rellis3DDataset   # the profiled class that produced the layout (profiled roots)
 name: my_dataset         # optional display name
-sequences: [00000, 00001]  # generic roots: sequence order
+sequences: ['00000', '00001']  # generic roots: sequence order and filter (quote numeric names)
 channels: {lidar: {kind: raw}}  # generic roots: channel roll-up
 ```
 
 `class` is written by a profiled `init --as <Class>` so `apairo status` can
 dispatch through that profile; `name` / `sequences` / `channels` describe a
-generic (`RawDataset`) root.
+generic (`RawDataset`) root. A root loads the listed sequences, in that order,
+and no other: a listed name that is not a directory of the root is a
+`ConfigError`, and a sequence folder left out is not loaded (`apairo check`
+reports it; `apairo init` adds it).
 
 ## `calibration.yaml` (static rig configuration, optional)
 

@@ -5,6 +5,7 @@ import functools
 import os
 import tempfile
 import time
+import warnings
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -312,10 +313,15 @@ def _verify_key_order(key: str, meta: dict, storage_dir: Path) -> list[str]:
                         f"'key.scale' or 'key.units' to combine more than two"
                     )
             if has_file:
-                if spec.get("scale") is not None:
-                    out.append(
-                        f"channel '{key}': 'key.scale' requires 'key.name', not 'key.file'"
-                    )
+                for field_ in ("scale", "units"):
+                    given = spec.get(field_)
+                    if given is not None and not (
+                        isinstance(given, list) and len(given) == 1
+                    ):
+                        out.append(
+                            f"channel '{key}': 'key.{field_}' with 'key.file' takes "
+                            f"one entry (the sidecar's unit), e.g. [ns]"
+                        )
                 if not (storage_dir / str(spec["file"])).is_file():
                     out.append(
                         f"channel '{key}': 'key.file' {spec['file']!r} not found in "
@@ -891,7 +897,13 @@ def set_alias(
 
 
 @_locked
-def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) -> dict:
+def remove_channel(
+    root_dir: str | Path,
+    channel: str,
+    *,
+    data: bool = False,
+    deleted: list[Path] | None = None,
+) -> dict:
     """Remove a channel's declaration from ``root_dir/.apairo/channels.yaml``.
 
     The inverse of :func:`register_channel` / :func:`register_raw_channel`: drops
@@ -912,7 +924,12 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
             disk. The raw/preprocessed files are gone for good. Note this deletes
             only ``root_dir/channel``; a *profiled* dataset stores data per
             sequence, so use :meth:`ProfiledDataset.remove_channel` (which
-            cascades across sequences) rather than this primitive there.
+            cascades across sequences) rather than this primitive there. A
+            channel stored in a directory of its own name elsewhere (a table of
+            a shared folder, ``directory: .`` with an ``array_file``) loses that
+            file only, never the folder.
+        deleted: When given, the paths actually deleted are appended to it, so
+            a caller can tell a purge that removed nothing.
 
     Returns:
         The removed channel's metadata entry -- so a caller can tell whether it
@@ -952,37 +969,93 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
                 raise ValueError(
                     f"channel '{channel}': suffix {suffix!r} is not a plain name."
                 )
+        own_file = None
+        if directory and not suffix and directory != channel:
+            array_file = entry.get("array_file")
+            if array_file:
+                own_file = _inside(
+                    root_dir,
+                    str(Path(str(directory)) / str(array_file)),
+                    label=f"channel '{channel}' array_file",
+                )
+        sharing = [
+            name
+            for name in channel_dependents(channels, channel)
+            if not suffix and channels[name].get("directory") == (directory or channel)
+        ]
+        if sharing:
+            raise ValueError(
+                f"Cannot delete the data of '{channel}': its directory is also "
+                f"the storage of {', '.join(sorted(sharing))}. Remove "
+                f"{'that channel' if len(sharing) == 1 else 'those channels'} "
+                f"first (`apairo channel remove <name> --purge`), or drop "
+                f"'{channel}' without --purge to keep the files."
+            )
     channels.pop(channel)
     write_config(root_dir, config)
     if data:
         import shutil
 
-        if directory and suffix:
+        if directory and not suffix and directory != channel:
+            # Not the channel's own folder: it may hold other channels. Only the
+            # stacked file the channel names is its own.
+            if own_file is not None and own_file.is_file():
+                own_file.unlink()
+                if deleted is not None:
+                    deleted.append(own_file)
+        elif directory and suffix:
             # A suffixed sub-channel shares its directory with another channel
             # (e.g. velodyne_0_intensity <- velodyne_0/*_intensity.npy) -- only
-            # its own files are removed, never the shared directory.
+            # the files the loader attributes to it are removed (not a sibling
+            # whose suffix merely ends the same way), never the directory.
             if target.is_dir():
+                from apairo.core.naming import frame_stem_is_valid
+
+                tail = f"_{suffix}"
                 for f in target.iterdir():
-                    if f.is_file() and f.stem.endswith(f"_{suffix}"):
+                    # <frame stem>_<suffix>: a frame stem holds no '_', so a
+                    # sibling variant (raw_intensity) is not this channel's.
+                    if (
+                        f.is_file()
+                        and f.stem.endswith(tail)
+                        and frame_stem_is_valid(f.stem[: -len(tail)])
+                    ):
                         f.unlink()
+                        if deleted is not None:
+                            deleted.append(f)
         elif target.is_dir() and target != root_dir.resolve():
             shutil.rmtree(target)
+            if deleted is not None:
+                deleted.append(target)
     return entry
 
 
 def channel_dependents(channels: dict, channel: str) -> list[str]:
     """Channels that reference *channel* -- borrowing its clock
-    (``timestamps_from``) or naming it as a derivation ``source``.
+    (``timestamps_from``), naming it as a derivation ``source``, or storing
+    its suffixed files in its directory.
 
     Removing *channel* leaves these dangling (``verify_config`` would flag them),
     so callers can warn first. Takes the ``channels`` mapping (not a path) so a
     root-aware caller can reuse a single read."""
+    own = channels.get(channel)
+    own = own if isinstance(own, dict) else {}
+    own_dir = own.get("directory") or channel
     out = []
     for name, meta in channels.items():
         if name == channel or not isinstance(meta, dict):
             continue
-        if meta.get("timestamps_from") == channel or channel in (
-            meta.get("sources") or []
+        # A suffixed sub-channel lives in its base channel's directory: purging
+        # the base would take its files too.
+        shares = (
+            not own.get("suffix")
+            and meta.get("suffix")
+            and meta.get("directory") == own_dir
+        )
+        if (
+            meta.get("timestamps_from") == channel
+            or channel in (meta.get("sources") or [])
+            or shares
         ):
             out.append(name)
     return out
@@ -1167,12 +1240,30 @@ def read_calibration(root_dir: str | Path) -> Calibration:
     # A malformed entry is skipped, here and below: verify_calibration
     # (`apairo check`) reports it, and the rest of the rig stays usable.
     transforms = data.get("transforms")
+    named: dict[str, str] = {}  # edge -> the entry that gave it
     for key, entry in (transforms if isinstance(transforms, dict) else {}).items():
         if isinstance(entry, dict) and "matrix" not in entry:
             continue
         matrix = entry["matrix"] if isinstance(entry, dict) else entry
         if _is_4x4(matrix):
-            out[str(key)] = np.asarray(matrix, dtype=np.float64)
+            # The entry's own parent/child fields name the edge; the key only
+            # does for a bare matrix or an entry without them.
+            if (
+                isinstance(entry, dict)
+                and isinstance(entry.get("parent"), str)
+                and isinstance(entry.get("child"), str)
+            ):
+                edge = f"{entry['parent']}_to_{entry['child']}"
+            else:
+                edge = str(key)
+            if edge in named:
+                warnings.warn(
+                    f"{path}: entries '{named[edge]}' and '{key}' both give edge "
+                    f"'{edge}'; '{key}' is used. Keep one entry per parent/child.",
+                    stacklevel=2,
+                )
+            named[edge] = str(key)
+            out[edge] = np.asarray(matrix, dtype=np.float64)
     cameras = data.get("cameras")
     for name, entry in (cameras if isinstance(cameras, dict) else {}).items():
         if not isinstance(entry, dict) or not _is_shape(entry.get("K"), (3, 3)):
@@ -1561,6 +1652,34 @@ def verify_manifest(root_dir: str | Path) -> list[str]:
             f"dataset.yaml: unknown version {version!r} (expected {SCHEMA_VERSION})"
         )
     issues += _unknown(manifest, _MANIFEST_FIELDS, "dataset.yaml")
+
+    listed = manifest.get("sequences")
+    if listed:
+        if not isinstance(listed, list) or not all(isinstance(s, str) for s in listed):
+            issues.append(
+                f"dataset.yaml: 'sequences' must be a list of directory names, "
+                f"got {listed!r} (quote names such as '00000': YAML reads 00000 "
+                f"as a number)"
+            )
+        else:
+            from apairo.dataset.raw.dataset import _is_sequence_dir
+
+            base = Path(root_dir)
+            for name in listed:
+                if not (base / name).is_dir():
+                    issues.append(
+                        f"dataset.yaml: sequence '{name}' is listed but is not a "
+                        f"directory of the root"
+                    )
+            issues += [
+                f"dataset.yaml: sequence '{d.name}' is on disk but not listed in "
+                f"'sequences', so not loaded (run `apairo init` to add it)"
+                for d in sorted(base.iterdir())
+                if d.is_dir()
+                and not d.name.startswith(".")
+                and d.name not in listed
+                and _is_sequence_dir(d)
+            ]
     return issues
 
 
@@ -1601,12 +1720,26 @@ def verify_calibration(root_dir: str | Path) -> list[str]:
         if not isinstance(entry, dict):
             if not _is_4x4(entry):
                 issues.append(f"transform '{name}': not a 4x4 matrix")
+            elif "_to_" not in str(name):
+                issues.append(
+                    f"transform '{name}': a bare matrix is named "
+                    f"'<parent>_to_<child>' (T_parent_from_child) -- rename it or "
+                    f"write it with 'parent'/'child' fields."
+                )
             continue
         for required in ("parent", "child", "matrix"):
             if required not in entry:
                 issues.append(f"transform '{name}': missing '{required}'")
         if "matrix" in entry and not _is_4x4(entry["matrix"]):
             issues.append(f"transform '{name}': 'matrix' is not 4x4")
+        if isinstance(entry.get("parent"), str) and isinstance(entry.get("child"), str):
+            edge = f"{entry['parent']}_to_{entry['child']}"
+            if name != edge:
+                issues.append(
+                    f"transform '{name}': named differently from its fields "
+                    f"(parent '{entry['parent']}', child '{entry['child']}'); the "
+                    f"fields are read, as '{edge}' -- rename the entry to '{edge}'."
+                )
         issues += _unknown(entry, _CALIBRATION_TRANSFORM_FIELDS, f"transform '{name}'")
 
     cameras = data.get("cameras") or {}

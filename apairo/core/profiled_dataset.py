@@ -537,6 +537,27 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         write_manifest(root, manifest)
         return root / CONFIG_DIR / CHANNELS_FILE
 
+    def _record_class_in_manifest(self) -> None:
+        """Note the dataset class in the root manifest when it is missing, as
+        ``init`` does, so ``status`` and ``check`` dispatch through this profile
+        for a dataset first opened from Python. A user subclass is noted as
+        its first base the CLI can resolve (none: nothing is noted). A
+        read-only root is left as it is."""
+        from apairo.dataset.registry import find_dataset
+
+        known = [c for c in type(self).__mro__ if find_dataset(c.__name__) is c]
+        if not known:
+            return
+        try:
+            manifest = read_manifest(self._root)
+            if manifest.get("class"):
+                return
+            manifest["class"] = known[0].__name__
+            manifest.setdefault("name", self._root.name)
+            write_manifest(self._root, manifest)
+        except OSError:
+            pass
+
     @classmethod
     def unregistered_channels(cls, directory: str | Path) -> dict[str, str]:
         """Directories that look like channels but are in neither the profile nor
@@ -554,7 +575,12 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
 
     @classmethod
     def remove_channel(
-        cls, directory: str | Path, key: str, *, data: bool = False
+        cls,
+        directory: str | Path,
+        key: str,
+        *,
+        data: bool = False,
+        deleted: list[Path] | None = None,
     ) -> dict:
         """Remove a channel, profile-aware (overrides
         :meth:`ConfigurableDataset.remove_channel`).
@@ -569,6 +595,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             directory: Dataset root directory.
             key: Channel name to remove (the profile's canonical name).
             data: Also delete the channel's per-sequence data (destructive).
+            deleted: When given, the paths actually deleted are appended to it.
         """
         entry = _remove_channel(directory, key, data=False)
         if data:
@@ -581,6 +608,10 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                     shutil.rmtree(target, ignore_errors=True)
                 elif target.exists():
                     target.unlink()
+                else:
+                    continue
+                if deleted is not None:
+                    deleted.append(target)
         return entry
 
     def _channel_storage(self, key: str) -> list[Path]:
@@ -588,12 +619,17 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         modality directories (per-frame channels) or the per-sequence stacked
         files (sequence-file channels). Profile geometry only -- safe on a
         partially-built instance."""
-        spec = self._modalities[key]
-        mapped = self._mapped_name(key)
         fixed_parts = _fixed_layer_parts(self._layers)
         base = self._root / Path(*fixed_parts) if fixed_parts else self._root
         if not base.is_dir():
             return []
+        spec = self._modalities.get(key)
+        if spec is None:
+            # A preprocessed channel: its data sits in directories named after it.
+            return sorted(
+                (d for d in base.glob(f"**/{key}") if d.is_dir()), key=_natural_key
+            )
+        mapped = self._mapped_name(key)
         if spec.is_sequence_file:
             return sorted(base.glob(f"**/{mapped}{spec.ext}"), key=_natural_key)
         return sorted(
@@ -663,6 +699,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         # .apairo is the source of truth: raw channels present + preprocessed channels created.
         config = self._load_or_create_config(self._root)
         channels: dict = config.get("channels", {})
+        self._record_class_in_manifest()
 
         # Aliases: a channel may expose a public ``alias``; requests and
         # ``sample.data`` speak the alias, while file discovery and the profile
@@ -683,11 +720,25 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         to_real = {alias: real for real, alias in self._alias_of.items()}
 
         if keys is None:
-            keys = [
-                self._alias_of.get(k, k)
+            # The profile decides the default channels, not the snapshot
+            # channels.yaml held when it was written: the declared raw channels
+            # of the profile, then the modalities present on disk but not yet
+            # declared.
+            defaults = [
+                k
                 for k, v in channels.items()
-                if v.get("kind", "raw") == "raw" and not self._modalities[k].optional
+                if v.get("kind", "raw") == "raw"
+                and k in self._modalities
+                and not self._modalities[k].optional
             ]
+            defaults += [
+                k
+                for k in sorted(self.available_keys)
+                if k not in channels
+                and not self._modalities[k].optional
+                and self._is_present(self._root, k)
+            ]
+            keys = [self._alias_of.get(k, k) for k in defaults]
 
         # Normalize each requested key (alias *or* real name) to its real
         # channel name, and remember the public name it is exposed under so the
@@ -714,6 +765,13 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                     )
                 raw_keys.append(k)
             elif ch.get("kind", "raw") == "raw":
+                if k not in self._modalities:
+                    raise KeyError(
+                        f"Key '{k}' is a raw channel declared in '{self._root}' "
+                        f"but not in the {type(self).__name__} profile, which a "
+                        f"profiled dataset cannot read. Profile keys: "
+                        f"{sorted(self._modalities)}."
+                    )
                 raw_keys.append(k)
             else:
                 derived_keys.append(k)
@@ -765,12 +823,14 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         # per-frame one file by file; a stacked one -- one array per sequence,
         # row per frame -- deferred until the frame order is known.
         stacked_derived: dict[str, Format] = {}
+        self._derived_formats: dict[str, Format] = {}
         for key in derived_keys:
             fmt = get_format(channels[key]["loader"])
             if not fmt.per_frame:
                 stacked_derived[key] = fmt
                 continue
             paths = self._discover_derived(key, fmt)
+            self._derived_formats[key] = fmt
             self._loaders[key] = _FormatFrames(fmt, paths, channels[key])
 
         # If no native key was loaded (e.g. preprocessing a derived channel),
@@ -805,9 +865,24 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             )
         )
         if anchor:
+            homes: dict[str, set[Path]] = {}
             for i, path in enumerate(anchor):
-                seq_name = self._seq_root(path).name
-                self._seq_groups.setdefault(seq_name, []).append(i)
+                seq_root = self._seq_root(path)
+                homes.setdefault(seq_root.name, set()).add(seq_root)
+                self._seq_groups.setdefault(seq_root.name, []).append(i)
+            # A sequence is identified by its directory's name: one name under
+            # two directories (a scene in train/ and in val/) would be merged.
+            clash = {n: d for n, d in homes.items() if len(d) > 1}
+            if clash:
+                name, dirs = next(iter(clash.items()))
+                where = ", ".join(
+                    sorted(str(d.parent.relative_to(self._root)) for d in dirs)
+                )
+                raise ValueError(
+                    f"Sequence '{name}' exists under several directories "
+                    f"({where}): its frames would be merged into one sequence. "
+                    f"Open one split at a time (split='...')."
+                )
 
         # Stacked channels (one file per sequence, one row per frame), mapped into
         # the selected frame order so a split or filter keeps them aligned with
@@ -817,7 +892,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         for key, spec in stacked_native.items():
             seq_paths = {p.parent.name: p for p in self._discover_sequence_files(key)}
             self._loaders[key] = self._build_stacked_loader(
-                seq_paths, reshape=spec.reshape, reader=_loadtxt_2d
+                seq_paths, reshape=spec.reshape, reader=_loadtxt_2d, label=key
             )
         for key, fmt in stacked_derived.items():
             paths = self._discover_derived(key, fmt, apply_frame_filter=False)
@@ -826,6 +901,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                 seq_dirs,
                 reshape=None,
                 reader=functools.partial(fmt.open, meta=channels[key]),
+                label=key,
             )
 
         # Expose loaders and keys under their public (alias) name; file
@@ -1000,10 +1076,12 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             arr = seq_stamps.get(seq)
             if arr is None:  # a loaded sequence has no sidecar -> clockless
                 return None
-            if row >= len(arr):
+            if not self._rows_fit(seq, len(arr)):
                 raise ValueError(
-                    f"{label}: sequence '{seq}' sidecar '{name}' is shorter than its "
-                    f"frames (need row {row}, have {len(arr)})."
+                    f"{label}: sequence '{seq}' sidecar '{name}' has {len(arr)} "
+                    f"row(s) for {len(rows[seq])} frame(s) on disk. Rows are "
+                    f"matched to frames by rank, so a missing or extra frame "
+                    f"would shift them."
                 )
             out.append(float(arr[row]))
         return self._validate_clock(label, np.asarray(out, dtype=float))
@@ -1032,11 +1110,11 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             seq_files = by_seq.get(seq, [])
             if not seq_files:  # a loaded sequence has no clock source -> clockless
                 return None
-            if row >= len(seq_files):
+            if not self._rows_fit(seq, len(seq_files)):
                 raise ValueError(
                     f"{label}: sequence '{seq}' has {len(seq_files)} clock file(s) "
-                    f"but the frames need row {row} -- the clock source must be 1:1 "
-                    f"co-indexed with the frames."
+                    f"for {len(rows[seq])} frame(s) -- the clock source must be "
+                    f"1:1 co-indexed with the frames."
                 )
             out.append(seq_files[row])
         return out
@@ -1266,6 +1344,19 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             ]
         return files
 
+    def _rows_fit(self, seq: str, n_rows: int) -> bool:
+        """Can *n_rows* rows of a per-sequence file be matched to the frames of
+        *seq* by rank? One row per frame on disk, or more rows when every frame
+        is named by its own rank (``000002`` third): the first frames of a
+        recording copied with its full ``times.txt``. A missing frame in the
+        middle would shift the rows, so it is refused."""
+        rows = self._full_anchor_rows()[seq]
+        if n_rows == len(rows):
+            return True
+        return n_rows > len(rows) and all(
+            stem.isdigit() and int(stem) == row for stem, row in rows.items()
+        )
+
     def _full_anchor_rows(self) -> dict[str, dict[str, int]]:
         """Row of each frame stem within its sequence's full (unfiltered) order.
 
@@ -1280,7 +1371,16 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         if cached is not None:
             return cached
         per_seq: dict[str, list[str]] = {}
-        for f in self._discover_native(self._ref_key, apply_frame_filter=False):
+        if self._ref_key in self._modalities:
+            anchor = self._discover_native(self._ref_key, apply_frame_filter=False)
+        else:
+            # Derived-only opening: the anchor is a preprocessed channel.
+            anchor = self._discover_derived(
+                self._ref_key,
+                self._derived_formats[self._ref_key],
+                apply_frame_filter=False,
+            )
+        for f in anchor:
             per_seq.setdefault(self._seq_root(f).name, []).append(f.stem)
         # Memoized: the anchor glob is construction-fixed, but this is called once
         # per stacked channel and once per clock alignment -- re-globbing the whole
@@ -1292,15 +1392,35 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         return self._anchor_rows_cache
 
     def _build_stacked_loader(
-        self, seq_paths, reshape, reader
+        self, seq_paths, reshape, reader, label: str = "channel"
     ) -> _StackedSequenceLoader:
         """Wrap one stacked file per sequence (``{seq_id: path}``) into a loader
         aligned to the selected global frame order, so it stays in step with the
-        per-frame channels under splits and filters."""
+        per-frame channels under splits and filters.
+
+        Rows are matched to frames by rank, so each loaded sequence's file must
+        exist and hold exactly one row per frame of the sequence's full anchor
+        order -- a scan missing on disk would otherwise shift every later row."""
         if self._ref_key is not None and self._seq_groups:
             rows = self._full_anchor_rows()
             seqs, stems = self.frame_sequence_ids, self.frame_stems
             index = [(seqs[i], rows[seqs[i]][stems[i]]) for i in range(len(self))]
+            for seq in sorted({sq for sq, _ in index}):
+                if seq not in seq_paths:
+                    raise ValueError(
+                        f"Channel '{label}': sequence '{seq}' has no file for it "
+                        f"(found for {sorted(seq_paths)}). Remove '{label}' from "
+                        f"keys, or load only the sequences that have it."
+                    )
+                n_rows = len(reader(seq_paths[seq]))
+                if not self._rows_fit(seq, n_rows):
+                    raise ValueError(
+                        f"Channel '{label}': sequence '{seq}' has {n_rows} row(s) "
+                        f"in '{seq_paths[seq]}' for {len(rows[seq])} frame(s) on "
+                        f"disk. Rows are matched to frames by rank, so a missing "
+                        f"or extra frame would shift them; complete the tree or "
+                        f"the file."
+                    )
         else:
             # No per-frame anchor to define a selection: expose every row in order.
             index = [
@@ -1320,21 +1440,81 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             return 0
         return len(next(iter(self._loaders.values())))
 
+    def _layer_dirs(
+        self, end: int, *, modality: str | None = None, sequence: str | None = None
+    ) -> list[Path]:
+        """Directories reached by walking ``layers[:end]`` from the root.
+
+        A ``fixed`` layer is its literal name; a ``modality`` or ``sequence``
+        layer is the one given, else every sub-directory; a ``split`` layer is
+        each of its declared names that exists, else every sub-directory (a split
+        level a tree does not have is skipped).
+        Structural only -- no file discovery."""
+        paths = [self._root]
+        for layer in self._layers[:end]:
+            nxt: list[Path] = []
+            for p in paths:
+                if not p.is_dir():
+                    continue
+                if layer.type == "fixed":
+                    nxt.append(p / str(layer.value))
+                    continue
+                given = (
+                    modality
+                    if layer.type == "modality"
+                    else sequence
+                    if layer.type == "sequence"
+                    else None
+                )
+                if given is not None:
+                    nxt.append(p / given)
+                    continue
+                names = (
+                    set(layer.value)
+                    if layer.type == "split" and isinstance(layer.value, (list, tuple))
+                    else None
+                )
+                kids = [
+                    d
+                    for d in sorted(p.iterdir())
+                    if d.is_dir()
+                    and not d.name.startswith(".")
+                    and (names is None or d.name in names)
+                ]
+                # A split level is optional on disk (a subset may drop it).
+                nxt += kids if kids or layer.type != "split" else [p]
+            paths = [p for p in nxt if p.is_dir()]
+        return paths
+
     def _sequence_dirs(self) -> list[Path]:
         """Sequence directories on disk, from the profile geometry alone.
 
-        Lists directories at the profile's sequence depth (children of the
-        ``fixed`` prefix).  Structural only -- no file discovery -- so it works
-        on a partially-built instance (``init``/``inventory``)."""
-        prefix = _fixed_layer_parts(self._layers[: self._seq_layer_idx])
-        base = self._root / Path(*prefix) if prefix else self._root
-        if not base.is_dir():
-            return []
+        Walks the layers down to the sequence layer -- a modality or split layer
+        above it (GOOSE: ``<modality>/<split>/<scene>``) fans out into several
+        parents, so a scene held in several modalities is listed once per
+        directory. Structural only -- no file discovery -- so it works on a
+        partially-built instance (``init``/``inventory``)."""
         if not self._has_sequence_layer:
-            return [base]
-        return sorted(
-            d for d in base.iterdir() if d.is_dir() and not d.name.startswith(".")
-        )
+            prefix = _fixed_layer_parts(self._layers[: self._seq_layer_idx])
+            base = self._root / Path(*prefix) if prefix else self._root
+            return [base] if base.is_dir() else []
+        return self._layer_dirs(self._seq_layer_idx + 1)
+
+    @classmethod
+    def sequence_channel_dirs(
+        cls, directory: str | Path, sequence_id: str, subdir: str
+    ) -> list[Path]:
+        """The on-disk directories that hold channel directory *subdir* of
+        sequence *sequence_id* -- one per split or modality fan-out the layout
+        has, and those that exist. What ``apairo status`` counts."""
+        self = cls.__new__(cls)
+        self._load_profile(directory)
+        end = max(self._seq_layer_idx, self._modality_layer_idx) + 1
+        return [
+            d
+            for d in self._layer_dirs(end, modality=subdir, sequence=sequence_id)
+            if d.is_dir()
+        ]
 
     def _structure(self) -> dict:
         """The structured self-description returned by :meth:`describe` /
@@ -1373,7 +1553,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             "name": manifest.get("name", root.name),
             "root": str(root),
             "layout": {"fixed": fixed},
-            "sequences": [d.name for d in self._sequence_dirs()],
+            "sequences": sorted({d.name for d in self._sequence_dirs()}),
             "splits": self.splits,
             "calibration": sorted(read_calibration(root)),
             "raw": {"present": present, "missing": missing, "channels": raw_channels},

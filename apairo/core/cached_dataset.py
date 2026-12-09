@@ -45,8 +45,18 @@ class CachedDataset(AbstractDataset):
         self._cache: list[Sample] = [parent[i] for i in range(n)]
         logger.info("Cache ready (%d samples).", n)
 
-        self._keys = list(self._cache[0].data.keys()) if self._cache else []
+        # The steps of the datasets behind the cache, as they were stored:
+        # inference() replays these, not what is registered on them later.
+        from apairo.core.chain import _pipelines_behind
+
+        self._upstream_pipelines = _pipelines_behind(parent)
+        # the parent's channels: an asynchronous sample holds one channel, and a
+        # concat projects on these keys. A synchronous sample also holds the
+        # channels a step wrote (a model's "pred"), which the cache serves too.
+        self._keys = list(parent.keys)
         self._synchronous = parent.is_synchronous
+        if self._synchronous and self._cache:
+            self._keys += [k for k in self._cache[0].data if k not in self._keys]
         # Snapshot the parent's provenance + clock (like is_synchronous). Without
         # this a cached dataset loses its sequence boundaries, so window(),
         # filter_sequences() and frame_info() silently treat the whole cache as a
@@ -54,6 +64,8 @@ class CachedDataset(AbstractDataset):
         self._frame_sequence_ids = getattr(parent, "frame_sequence_ids", None)
         self._frame_stems = getattr(parent, "frame_stems", None)
         self._frame_channel_ids = getattr(parent, "frame_channel_ids", None)
+        # the seams of a concatenation, so window() still stops at them
+        self._frame_segment_ids = getattr(parent, "_frame_segment_ids", None)
         self.timestamps = getattr(parent, "timestamps", None)
         # Also snapshotted, not delegated -- the parent isn't kept (that's the
         # whole point of caching), so root_dir must be captured here or
@@ -97,6 +109,7 @@ class CachedDataset(AbstractDataset):
         # cache; a pickled copy (a DataLoader worker) serves from RAM only.
         state = self.__dict__.copy()
         state.pop("_op", None)
+        state.pop("_upstream_pipelines", None)
         return state
 
     def __len__(self) -> int:

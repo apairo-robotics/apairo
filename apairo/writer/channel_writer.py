@@ -28,6 +28,7 @@ Usage::
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -133,7 +134,12 @@ class ChannelWriter:
                 f"it, or choose another loader (npys holds any dtype)."
             )
         self._cdir.mkdir(parents=True, exist_ok=True)
-        self._format.write_frame(self._cdir / f"{stem}{self._ext}", frame)
+        path = self._cdir / f"{stem}{self._ext}"
+        # A frame shared with another tree (``export(link=True)`` hardlinks) is
+        # replaced, not rewritten in place: the other tree keeps its bytes.
+        if path.is_file() and path.stat().st_nlink > 1:
+            path.unlink()
+        self._format.write_frame(path, frame)
         self._ts[stem] = None if timestamp is None else float(timestamp)
         return self
 
@@ -156,9 +162,11 @@ class ChannelWriter:
                 f"missing for {missing}."
             )
         if all(have):
-            np.savetxt(
-                self._cdir / "timestamps.txt", np.array([self._ts[s] for s in stems])
-            )
+            # Written aside then swapped in, so a hardlinked timestamps.txt
+            # (``export(link=True)``) is replaced, not rewritten in place.
+            tmp = self._cdir / "timestamps.txt.tmp"
+            np.savetxt(tmp, np.array([self._ts[s] for s in stems]))
+            os.replace(tmp, self._cdir / "timestamps.txt")
         register_channel(
             self._seq_dir,
             self._channel,

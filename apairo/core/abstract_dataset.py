@@ -582,6 +582,8 @@ class AbstractDataset(ABC):
 
         if isinstance(key_or_fn_or_indices, (np.ndarray, list)):
             return FilteredView(self, key_or_fn_or_indices)
+        if fn is None and isinstance(key_or_fn_or_indices, (range, tuple)):
+            return FilteredView(self, np.asarray(key_or_fn_or_indices, dtype=int))
 
         if fn is None:
             indices = [i for i in range(len(self)) if key_or_fn_or_indices(self[i])]
@@ -780,6 +782,10 @@ class AbstractDataset(ABC):
                         method={"lidar": "nearest", "poses": Se3Interp()},
                         tolerance={"lidar": 0.05, "poses": 0.15},
                     )
+
+                A gap equal to the tolerance is kept: the comparison allows a
+                few ulp of the timestamps (about 1 us at epoch scale), so
+                ``tolerance=0`` matches events that close, not only equal ones.
 
         Returns:
             :class:`~apairo.core.synchronized_view.SynchronizedView`

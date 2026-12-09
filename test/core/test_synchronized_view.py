@@ -133,7 +133,7 @@ def test_time_offsets(async_ds):
 def test_chaining_filter_transform_cache(async_ds):
     view = (
         async_ds.synchronize()
-        .transform("lidar", lambda x: x * 10)
+        .transform("lidar", lambda x: x * 10, in_place=False)
         .filter(lambda s: s.data["lidar"][0] >= 10)
     )
     assert isinstance(view, FilteredView)
@@ -480,3 +480,27 @@ def test_a_tolerance_is_a_duration(camera_lidar_poses, bad):
         _sync(camera_lidar_poses, {"lidar": bad})
     with pytest.raises((TypeError, ValueError), match="tolerance"):
         _sync(camera_lidar_poses, bad)
+
+
+@pytest.mark.parametrize("method", ["previous", "nearest", "next"])
+def test_repeated_reference_stamps_pair_row_for_row(tmp_path, method):
+    """Frames sharing a stamp in the reference channel are each served once, in
+    order, not one twice and another skipped (Review 2026-12-09)."""
+    ds = _make_async_dataset(tmp_path, [0.0, 0.1, 0.1, 0.2], np.arange(30) * 0.01)
+    view = ds.synchronize(reference="lidar", method=method)
+    assert view.frame_indices["lidar"].tolist() == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("method", ["previous", "next", "nearest"])
+@pytest.mark.parametrize("t0", [0.0, 1.7e9])
+def test_an_event_exactly_at_the_tolerance_is_kept(method, t0):
+    """Review 2026-12-09: a gap equal to tolerance must not depend on rounding."""
+    from apairo.dataset.stream import StreamDataset
+
+    k = np.arange(1000)
+    lidar = np.round(t0 + k * 0.1, 3)
+    camera = np.round(t0 + k * 0.1 + 0.05, 3)
+    ds = StreamDataset({"lidar": (lidar, list(k)), "camera": (camera, list(k))})
+    ref = "camera" if method == "previous" else "lidar"
+    view = ds.synchronize(reference=ref, method=method, tolerance=0.05)
+    assert len(view) == 1000
