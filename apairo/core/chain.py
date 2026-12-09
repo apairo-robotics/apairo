@@ -272,18 +272,54 @@ def _resolved_reference(ds: AbstractDataset) -> str | None:
     return ref if isinstance(ref, str) else None
 
 
-def _capture(ds: AbstractDataset, memo: dict[int, _Node]) -> _Node:
-    """The recipe that produced *ds*, sharing nodes the chain shares."""
+def _pipelines_behind(ds: AbstractDataset) -> dict[int, tuple[list, set[str]]]:
+    """The steps and dropped channels of *ds* and every dataset it came from,
+    as they are now. cache() keeps them: what it stored has no later step."""
+    out: dict[int, tuple[list, set[str]]] = {}
+    todo = [ds]
+    while todo:
+        d = todo.pop()
+        if id(d) in out:
+            continue
+        out[id(d)] = (
+            list(getattr(d, "_pipeline", []) or []),
+            set(getattr(d, "_drop_keys", set()) or set()),
+        )
+        op = getattr(d, "_op", None)
+        if op is not None:
+            todo.extend(op.inputs)
+    return out
+
+
+def _capture(
+    ds: AbstractDataset,
+    memo: dict[int, _Node],
+    frozen: dict[int, tuple[list, set[str]]] | None = None,
+) -> _Node:
+    """The recipe that produced *ds*, sharing nodes the chain shares.
+
+    *frozen* holds the steps a cache() stored for the datasets behind it:
+    they replace the current ones, which may have grown since.
+    """
     if id(ds) in memo:
         return memo[id(ds)]
     if isinstance(ds, InferenceView):
-        node = _capture(ds._inner, memo)
-        node = _Node("select", [node], (list(ds.outputs),), {}, [], set(), "select")
+        node = _capture(ds._inner, memo, frozen)
+        # The steps registered on the view itself apply after its outputs.
+        steps = list(getattr(ds, "_pipeline", []) or [])
+        drop = set(getattr(ds, "_drop_keys", set()) or set())
+        node = _Node("select", [node], (list(ds.outputs),), {}, steps, drop, "select")
         memo[id(ds)] = node
         return node
     op = getattr(ds, "_op", None)
     steps = list(getattr(ds, "_pipeline", []) or [])
     drop = set(getattr(ds, "_drop_keys", set()) or set())
+    if frozen and id(ds) in frozen:
+        steps, drop = list(frozen[id(ds)][0]), set(frozen[id(ds)][1])
+    if op is not None and op.name == "cache":
+        # What the cache stored is fixed: its ancestors keep the steps they
+        # had when cache() ran, whatever was registered on them since.
+        frozen = {**(frozen or {}), **getattr(ds, "_upstream_pipelines", {})}
     if op is None:
         node = _Node(
             None,
@@ -306,7 +342,7 @@ def _capture(ds: AbstractDataset, memo: dict[int, _Node]) -> _Node:
                 kwargs["_reference_resolved"] = True
         node = _Node(
             op.name,
-            [_capture(i, memo) for i in op.inputs],
+            [_capture(i, memo, frozen) for i in op.inputs],
             op.args,
             kwargs,
             steps,
@@ -488,7 +524,7 @@ def _flag_ops(final: _Node, report: list[SummaryEntry]) -> None:
     for node in _topological(final):
         if node.op == "synchronize":
             ref = node.kwargs.get("reference")
-            if node.kwargs.pop("_reference_resolved", False) and ref is not None:
+            if node.kwargs.get("_reference_resolved", False) and ref is not None:
                 report.append(
                     SummaryEntry(
                         "synchronize",
@@ -607,6 +643,10 @@ def _build(
         built = ins[0]
     elif node.op == "synchronize":
         kwargs = {k: v for k, v in node.kwargs.items() if not k.startswith("_")}
+        if not deploy and node.kwargs.get("_reference_resolved"):
+            # On its own data the view keeps the original call: each
+            # sequence picks its own reference. The frozen one is for on().
+            kwargs["reference"] = None
         with warnings.catch_warnings():
             # Replaying reproduces the original call, whose warning (steps
             # registered before synchronize() are not applied) was already
@@ -848,10 +888,14 @@ class InferenceView(AbstractDataset):
     @property
     def summary(self) -> Summary:
         """What the chain kept, removed and flags -- ``print()`` it."""
-        return self._chain.summary
+        return self.chain.summary
 
     @property
     def chain(self) -> Chain:
+        # Steps registered on the view itself came after the chain was
+        # built: read it again so on() and save() carry them.
+        if getattr(self, "_pipeline", None) or getattr(self, "_drop_keys", None):
+            return inference(self, self._outputs).chain
         return self._chain
 
     @property
@@ -879,11 +923,11 @@ class InferenceView(AbstractDataset):
 
     def on(self, source: AbstractDataset) -> InferenceView:
         """The same chain on another source -- see :meth:`Chain.on`."""
-        return self._chain.on(source)
+        return self.chain.on(source)
 
     def save(self, path: str | Path) -> Path:
         """Write the chain as a declaration -- see :meth:`Chain.save`."""
-        return self._chain.save(path)
+        return self.chain.save(path)
 
     def __len__(self) -> int:
         return len(self._inner)

@@ -431,3 +431,80 @@ def test_chain_reference_lookback_and_causality():
     lerp = _stream().synchronize(reference="pose", method={"lidar": Lerp()})
     assert lerp.inference("lidar").chain.causal is False
     assert Frames().select(["lidar"]).inference("lidar").chain.reference is None
+
+
+# ------------------------------------------------ Review 2026-12-09 (chain)
+
+
+def test_a_step_added_on_an_inference_view_reaches_on_and_inference(train):
+    """A step registered on an InferenceView applies in on() and inference().
+
+    Review 2026-12-09: it was dropped without error.
+    """
+    deployed = train.inference("pred").transform("pred", Scale(100.0), in_place=False)
+    expected = _values(deployed)
+    assert _values(deployed.on(_stream())) == expected
+    assert _values(deployed.inference("pred")) == expected
+
+
+def test_a_step_added_on_an_inference_view_is_saved(train, tmp_path):
+    """The step added on an InferenceView survives save() and load_chain().
+
+    Review 2026-12-09.
+    """
+    from apairo.core.chain import load_chain
+
+    deployed = train.inference("pred").transform("pred", Scale(100.0), in_place=False)
+    chain = load_chain(deployed.save(tmp_path / "c.json"), trusted=["test"])
+    assert _values(chain.on(_stream())) == _values(deployed)
+
+
+def test_reference_none_on_a_root_keeps_each_sequence_clock(tmp_path):
+    """inference() on a root synchronized with reference=None gives the same
+    frames as the dataset: each sequence keeps its own reference.
+
+    Review 2026-12-09: the first sequence's reference was imposed on all.
+    """
+    _channel(
+        tmp_path / "s1",
+        "lidar",
+        100 + np.arange(5) * 0.2,
+        [_lidar(i) for i in range(5)],
+    )
+    _channel(
+        tmp_path / "s1",
+        "cam",
+        100 + np.arange(10) * 0.1,
+        [_lidar(i) for i in range(10)],
+    )
+    _channel(
+        tmp_path / "s2",
+        "lidar",
+        200 + np.arange(10) * 0.1,
+        [_lidar(i) for i in range(10)],
+    )
+    _channel(
+        tmp_path / "s2", "cam", 200 + np.arange(5) * 0.2, [_lidar(i) for i in range(5)]
+    )
+    root = RawDataset(tmp_path, keys=["lidar", "cam"])
+    ds = root.synchronize()
+    view = ds.inference(["lidar", "cam"])
+    assert len(view) == len(ds)
+    assert [view[i].timestamp for i in range(len(view))] == [
+        ds[i].timestamp for i in range(len(ds))
+    ]
+
+
+def test_inference_of_a_cache_ignores_steps_added_to_the_parent_after_cache():
+    """inference() of a cache does not replay a step added in place to the
+    parent after cache(): the cached samples never had it.
+
+    Review 2026-12-09.
+    """
+    ds = _stream().synchronize(reference="lidar")
+    cached = ds.cache()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        ds.transform("lidar", Scale(10.0), in_place=True)
+    view = cached.inference("lidar")
+    assert np.array_equal(_values(view, "lidar"), _values(cached, "lidar"))

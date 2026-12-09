@@ -45,6 +45,11 @@ class CachedDataset(AbstractDataset):
         self._cache: list[Sample] = [parent[i] for i in range(n)]
         logger.info("Cache ready (%d samples).", n)
 
+        # The steps of the datasets behind the cache, as they were stored:
+        # inference() replays these, not what is registered on them later.
+        from apairo.core.chain import _pipelines_behind
+
+        self._upstream_pipelines = _pipelines_behind(parent)
         self._keys = list(self._cache[0].data.keys()) if self._cache else []
         self._synchronous = parent.is_synchronous
         # Snapshot the parent's provenance + clock (like is_synchronous). Without
@@ -97,6 +102,7 @@ class CachedDataset(AbstractDataset):
         # cache; a pickled copy (a DataLoader worker) serves from RAM only.
         state = self.__dict__.copy()
         state.pop("_op", None)
+        state.pop("_upstream_pipelines", None)
         return state
 
     def __len__(self) -> int:
