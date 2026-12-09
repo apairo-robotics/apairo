@@ -10,6 +10,7 @@ nothing is ever written into the dataset tree.
 from __future__ import annotations
 
 import re
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -156,6 +157,7 @@ def parse_column_key(
         )
     factor = float(scale[0]) if scale is not None else None
     out = np.empty(len(tokens), dtype=float)
+    values: list = []
     for i, token in enumerate(tokens):
         try:
             value = int(token) if token.lstrip("+-").isdigit() else float(token)
@@ -163,11 +165,27 @@ def parse_column_key(
             raise ValueError(
                 f"{label}: non-numeric key cell {token!r} in row {i}."
             ) from exc
+        values.append(value)
         if factor is None:
             out[i] = value
         else:
             out[i] = (
                 _scaled(value, factor) if isinstance(value, int) else value * factor
+            )
+    if factor is not None:
+        collapsed = sum(
+            1
+            for a, b, x, y in zip(values, values[1:], out, out[1:], strict=False)
+            if b > a and y <= x
+        )
+        if collapsed:
+            warnings.warn(
+                f"{label}: {collapsed} consecutive instants of the key column are "
+                f"equal or out of order once converted to float64 seconds (the "
+                f"step near {out[0]:.6g} s is about {np.spacing(out[0]):.3g} s). "
+                f"Frames sharing an instant cannot be told apart by their clock.",
+                UserWarning,
+                stacklevel=2,
             )
     return out
 

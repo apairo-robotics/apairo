@@ -143,3 +143,24 @@ def test_cache_on_cached_logs_warning(ds, caplog):
         cached2 = cached.cache()
     assert "already-cached" in caplog.text
     assert len(cached2) == len(ds)
+
+
+def _root(base, name, seqs):
+    from apairo.dataset.raw import RawDataset
+
+    root = base / name
+    for s in seqs:
+        (root / s / "a").mkdir(parents=True)
+        np.save(root / s / "a" / "000000.npy", np.zeros(2))
+        (root / s / "a" / "timestamps.txt").write_text("0.0\n1.0\n")
+    return RawDataset(root)
+
+
+def test_concat_refuses_same_sequence_names_and_sorts_numerically(tmp_path):
+    """Friction F-08, cas concrets 2026-12-09."""
+    one = _root(tmp_path, "one", ["demo_0", "demo_10", "demo_2"])
+    assert one.sequence_ids == ["demo_0", "demo_2", "demo_10"]
+    two = _root(tmp_path, "two", ["demo_0"])
+    with pytest.raises(ValueError, match="both hold a sequence named 'demo_0'"):
+        one.concat(two)
+    assert len(one.concat(one)) == 2 * len(one)

@@ -119,7 +119,10 @@ class SynchronizedView(AbstractDataset):
               deprecated alias);
             * ``"next"`` -- first event with ``t >= t_ref``;
             * ``"nearest"`` -- event closest in time to ``t_ref``, either
-              side (ties favour the earlier event);
+              side (ties between two stamps favour the earlier one; among
+              events sharing one stamp, the last is taken, as by
+              ``"previous"``; only ``"next"`` takes the first -- a channel
+              with repeated stamps raises a warning);
             * a **callable** ``(channel_ts, ref_ts) -> indices`` returning,
               for each reference tick, the event index to use (negative = no
               match, the frame is dropped);
@@ -193,12 +196,23 @@ class SynchronizedView(AbstractDataset):
         index_map: dict[str, np.ndarray] = {}
         channel_ts: dict[str, np.ndarray] = {}
 
+        dropped: dict[str, int] = {}
         for key in keys:
             ts = np.asarray(parent_ts[key], dtype=float)
             channel_ts[key] = ts
             idx, ok = self._match(strategies[key], ts, ref_ts, tolerances[key])
             valid &= ok
             index_map[key] = idx
+            dropped[key] = int((~ok).sum())
+            if key != ref_name and len(ts) > 1 and (np.diff(ts) == 0).any():
+                warnings.warn(
+                    f"Channel {key!r} has repeated timestamps: 'previous' and "
+                    f"'nearest' match the last event of a repeated stamp, "
+                    f"'next' the first.",
+                    UserWarning,
+                    stacklevel=_caller_depth(),
+                )
+        self._warn_dropped(dropped, method, len(ref_ts))
 
         keep = np.where(valid)[0]
         self._parent = parent
@@ -259,6 +273,22 @@ class SynchronizedView(AbstractDataset):
         return persist_view(self, name, overwrite=overwrite)
 
     # ------------------------------------------------------------- resolution
+
+    @staticmethod
+    def _warn_dropped(dropped: dict[str, int], method, n: int) -> None:
+        """Warn when a channel left out of *method* drops many reference ticks."""
+        if not isinstance(method, dict):
+            return
+        for key, count in dropped.items():
+            if key not in method and count and count * 10 >= n:
+                warnings.warn(
+                    f"Channel {key!r} is not in method= (default 'previous', no "
+                    f"tolerance) and drops {count} of {n} reference frames. List "
+                    f"it in method= and tolerance=, or select the channels you "
+                    f"need first.",
+                    UserWarning,
+                    stacklevel=_caller_depth(),
+                )
 
     @staticmethod
     def _resolve_strategies(method, keys: list[str]) -> dict[str, ChannelStrategy]:

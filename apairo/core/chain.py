@@ -495,7 +495,7 @@ def _needed_by_op(
         return keys if need is None else need & keys
     if node.op == "window":
         reduce = _param(node, "reduce", 2)
-        reads, _ = _io(reduce)
+        reads, writes = _io(reduce)
         if reads is None:
             report.append(
                 SummaryEntry(
@@ -506,7 +506,10 @@ def _needed_by_op(
                 )
             )
             return None
-        return None if need is None else need | reads
+        if need is None:
+            return None
+        # What the reducer writes is made by the window, not read upstream.
+        return (need - (writes or frozenset())) | reads
     if node.op == "synchronize":
         # synchronize reads its parent's raw channels; the reference must stay.
         ref = node.kwargs.get("reference")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from apairo.core.keys import parse_column_key, parse_filename_key
 
@@ -43,3 +44,11 @@ def test_epoch_unit_follows_its_docstring_widths():
     assert epoch_unit("1" * 10)[1] == "s"
     assert epoch_unit("123456789")[1] is None
     assert epoch_unit(123456789.5)[1] is None
+
+
+def test_column_key_warns_when_ns_instants_collapse_in_float64():
+    """Friction F-47, cas concrets 2026-12-09."""
+    base = 315_969_904_357_428_273
+    tokens = [str(base), str(base + 1), str(base + 5_000_000)]
+    with pytest.warns(UserWarning, match="equal or out of order"):
+        parse_column_key(tokens, {"column": 0, "units": ["ns"]}, label="poses")

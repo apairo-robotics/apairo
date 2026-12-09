@@ -55,6 +55,7 @@ from apairo.core.config import (
     safe_config_name,
 )
 from apairo.core.configurable_dataset import ConfigurableDataset
+from apairo.core.profiled_dataset import _natural_key
 from apairo.core.root_sequence import RootSequenceMixin
 from apairo.dataset.async_layout import AsyncLayoutDataset
 from apairo.dataset.async_layout.dataset import (
@@ -457,9 +458,12 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
             ]
         else:
             seq_dirs = sorted(
-                d
-                for d in root.iterdir()
-                if d.is_dir() and not d.name.startswith(".") and is_seq(d)
+                (
+                    d
+                    for d in root.iterdir()
+                    if d.is_dir() and not d.name.startswith(".") and is_seq(d)
+                ),
+                key=lambda d: _natural_key(Path(d.name)),
             )
         if not seq_dirs:
             raise FileNotFoundError(f"No sequences found under '{root}'.")

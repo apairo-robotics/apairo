@@ -581,3 +581,24 @@ def test_summary_flags_channels_whose_strategy_on_ignores():
     needed_only = _sync_streams(("lidar",)).synchronize(reference="lidar")
     summary = needed_only.transform(Model(), in_place=False).inference("pred").summary
     assert not [e for e in summary.flags if "on()" in e.reason]
+
+
+def test_window_reducer_output_is_not_a_channel_to_read():
+    """Friction F-03, cas concrets 2026-12-09."""
+
+    class Mean:
+        input_keys = ["lidar"]
+        output_keys = ["mean"]
+
+        def __call__(self, samples):
+            data = dict(samples[-1].data)
+            data["mean"] = np.mean([s.data["lidar"] for s in samples], axis=0)
+            return Sample(data=data, timestamp=samples[-1].timestamp)
+
+    def source():
+        return StreamDataset({"lidar": (LIDAR_T, [_lidar(i) for i in range(6)])})
+
+    view = source().synchronize(reference="lidar").window(size=2, reduce=Mean())
+    deployed = view.inference(["mean"])
+    assert deployed.chain.channels_needed() == ["lidar"]
+    assert len(deployed.on(source())) == len(view)

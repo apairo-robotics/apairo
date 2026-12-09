@@ -15,7 +15,7 @@ sequences/
     labels/    000000.label 000001.label ...
 ```
 
-`ds[i]` returns a `Sample` whose `data` dict contains all requested keys. Synchrony is structural (`ds.is_synchronous`) and says nothing about a clock: a synchronous dataset may still expose a shared per-frame clock through `ds.timestamps`, in which case `sample.timestamp` is that frame's tick. Without one it stays `None`. Random access and standard PyTorch `DataLoader` shuffling work out of the box.
+`ds[i]` returns a `Sample` whose `data` dict contains all requested keys. Synchrony is structural (`ds.is_synchronous`) and says nothing about a clock: a synchronous dataset may still expose a shared per-frame clock through `ds.timestamps`, in which case `sample.timestamp` is that frame's tick. Without one it stays `None`. A synchronized view keeps its clock apart: the ticks are `view.reference_timestamps` (`view.timestamps` is `None`), and `sample.timestamp` is the tick of the frame. Random access and standard PyTorch `DataLoader` shuffling work out of the box.
 
 ### Asynchronous
 
