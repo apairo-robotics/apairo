@@ -93,8 +93,23 @@ class VideoReader:
             stream.codec_context.height,
         )
         self._container.seek(0, stream=stream)  # demuxing consumed the file
+        self._check_pts()
+        self._container.seek(0, stream=stream)
         self._decoder = None
         self._next = -1
+
+    def _check_pts(self, probe: int = 32) -> None:
+        """Refuse a file whose packet timestamps differ from its decoded frames'
+        (H.264 with B-frames in an AVI): frames could not be matched by pts."""
+        container, stream = self._open()
+        for k, frame in zip(range(probe), container.decode(stream)):
+            if frame.pts != self.pts[k]:
+                raise ValueError(
+                    f"{self._source if isinstance(self._source, (str, Path)) else 'the video'}: "
+                    "packet timestamps do not match the decoded frames (typical of "
+                    "H.264 with B-frames in an AVI), so frames cannot be indexed "
+                    "reliably; re-encode it, e.g. to .mp4 or .mkv"
+                )
 
     # -------------------------------------------------------------- reading
 
