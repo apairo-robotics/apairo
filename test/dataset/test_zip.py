@@ -154,3 +154,23 @@ def test_repr(ds_a, ds_b):
     z = ZipDataset(ds_a, ds_b)
     assert "ZipDataset" in repr(z)
     assert "5" in repr(z)
+
+
+def test_join_keeps_sequence_boundaries_for_window():
+    """join() exposes its parents' frame provenance, so window() stops at
+    sequence boundaries (Review 2026-12-09)."""
+
+    class Seq(_DS):
+        frame_sequence_ids = np.array(["a", "a", "a", "b", "b", "b"], dtype=object)
+
+    joined = Seq(6, ["lidar"]).join(_DS(6, ["prior"]))
+    assert joined.frame_sequence_ids.tolist() == ["a"] * 3 + ["b"] * 3
+    assert joined.frame_info(4).sequence == "b"
+    view = joined.window(3, reduce=lambda s: Sample(data={"n": len(s)}))
+    assert [view[i].data["n"] for i in range(6)] == [1, 2, 3, 1, 2, 3]
+
+
+def test_join_without_provenance_has_none():
+    """No parent exposing provenance keeps the availability probe working."""
+    joined = _DS(3, ["a"]).join(_DS(3, ["b"]))
+    assert getattr(joined, "frame_sequence_ids", None) is None
