@@ -30,3 +30,16 @@ def test_integer_ns_key_is_rounded_once():
     assert np.array_equal(got, want)
     col = parse_column_key([str(e) for e in EPOCHS], {"column": 0, "units": ["ns"]})
     assert np.array_equal(col, want)
+
+
+def test_epoch_unit_follows_its_docstring_widths():
+    """Review 2026-12-09: 19 digits are ns, 16 us, 13 ms, 10 s; a 9-digit
+    counter is not an epoch."""
+    from apairo.core.keys import epoch_unit
+
+    assert epoch_unit("1" * 19)[1] == "ns"
+    assert epoch_unit("1" * 16)[1] == "us"
+    assert epoch_unit("1" * 13)[1] == "ms"
+    assert epoch_unit("1" * 10)[1] == "s"
+    assert epoch_unit("123456789")[1] is None
+    assert epoch_unit(123456789.5)[1] is None

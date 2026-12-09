@@ -191,19 +191,58 @@ def _keyed_clock(channel_dir: Path, meta: dict, files: list[str] | None):
         return None
 
 
+def _key_file_issues(
+    ch: str, cdir: Path, meta: dict, key: dict, cache: dict | None
+) -> list[str]:
+    """What loading refuses in a ``key: {file: ...}`` clock: a sidecar that
+    cannot be read, holds a value that is not finite, goes back, or does not
+    give one value per frame."""
+    from apairo.core.keys import parse_filename_key
+
+    try:
+        clock = parse_filename_key([], key, directory=cdir)
+    except Exception as exc:
+        return [f"channel '{ch}': key file '{key['file']}': {exc}; loading refuses it"]
+    where = f"key file '{key['file']}'"
+    if not np.all(np.isfinite(clock)):
+        return [
+            f"channel '{ch}': {where} holds a timestamp that is not a finite "
+            f"number; loading refuses it"
+        ]
+    if clock.size > 1 and np.any(np.diff(clock) < 0):
+        row = int(np.flatnonzero(np.diff(clock) < 0)[0]) + 1
+        return [
+            f"channel '{ch}': {where} is not ascending (frame {row} is at "
+            f"{clock[row]}, after {clock[row - 1]}); loading refuses it"
+        ]
+    n_frames = _frame_facts(cdir, meta, meta.get("loader"), cache)[0].frames
+    if n_frames is not None and n_frames != len(clock):
+        return [
+            f"channel '{ch}': {n_frames} frame(s) but {len(clock)} value(s) in "
+            f"{where} -- every frame needs exactly one; loading refuses this channel"
+        ]
+    return []
+
+
 def _clock_coverage_issues(
     seq_dir: Path, cfg: dict, cache: dict | None = None
 ) -> list[str]:
     """A channel with no clock at all, or whose clock -- its own
     ``timestamps.txt``, or the one it borrows with ``timestamps_from`` -- does not
     hold one timestamp per frame. Loading refuses both; ``check`` says so before
-    anyone tries. A declarative ``key`` is left to loading, which parses it."""
+    anyone tries. A ``key: {file: ...}`` clock is read as loading reads it; a
+    ``key: {name: ...}`` one is parsed by loading, which sorts it."""
     alias_to_real = {m.get("alias"): k for k, m in cfg.items() if isinstance(m, dict)}
     issues: list[str] = []
     for ch, meta in sorted(cfg.items()):
-        if not isinstance(meta, dict) or meta.get("key"):
+        if not isinstance(meta, dict):
             continue
         cdir = seq_dir / str(meta.get("directory", ch))
+        key = meta.get("key")
+        if key:
+            if isinstance(key, dict) and "file" in key and cdir.is_dir():
+                issues += _key_file_issues(ch, cdir, meta, key, cache)
+            continue
         if not cdir.is_dir():
             continue
         problem = _timestamps_problem(cdir)
@@ -1257,6 +1296,32 @@ def _alias_targets(path: Path, channel: str) -> list[Path]:
     ]
 
 
+def _declared_alias_clash(seq: Path, channel: str, alias: str | None) -> str | None:
+    """Why an alias for *channel* cannot be set or cleared from the registry: a
+    declaration (``apairo.yaml``, which loading lays over ``channels.yaml``)
+    already gives the channel its alias, or gives *alias* to another channel."""
+    for decl in (declaration_path(seq), inherited_declaration(seq)):
+        if decl is None or not Path(decl).is_file():
+            continue
+        try:
+            declared = read_declaration(decl)
+        except ValueError:
+            continue
+        mine = declared.get(channel, {}).get("alias")
+        if mine:
+            return (
+                f"'{channel}' takes its alias '{mine}' from {decl}, which "
+                f"`apairo alias` does not edit; change it there"
+            )
+        for other, meta in declared.items():
+            if alias and other != channel and meta.get("alias") == alias:
+                return (
+                    f"'{alias}' is already the alias of '{other}', declared in "
+                    f"{decl}; change it there"
+                )
+    return None
+
+
 def cmd_alias(args: argparse.Namespace) -> int:
     path = Path(args.path).expanduser()
     if not path.is_dir():
@@ -1282,11 +1347,16 @@ def cmd_alias(args: argparse.Namespace) -> int:
     clashes = [
         (seq, msg)
         for seq in targets
-        if (msg := alias_conflict(seq, args.channel, new_alias, force=args.force))
+        if (
+            msg := _declared_alias_clash(seq, args.channel, new_alias)
+            or alias_conflict(seq, args.channel, new_alias, force=args.force)
+        )
     ]
     if clashes:
         for seq, msg in clashes:
             print(f"cannot alias in '{seq.name}': {msg}", file=sys.stderr)
+        if any("change it there" in msg for _, msg in clashes):
+            return 1  # a declaration holds it: the message says where to edit
         directory = any("directory name" in msg for _, msg in clashes)
         print(
             "Pick another name"
@@ -1389,18 +1459,31 @@ def cmd_channel_remove(args: argparse.Namespace) -> int:
             print("aborted")
             return 1
 
+    deleted: list[Path] = []
     try:
         if profiled is not None:
-            profiled.remove_channel(path, args.channel, data=args.purge)
+            profiled.remove_channel(
+                path, args.channel, data=args.purge, deleted=deleted
+            )
         else:
             for seq in targets:
-                remove_channel(seq, args.channel, data=args.purge)
+                remove_channel(seq, args.channel, data=args.purge, deleted=deleted)
     except (ValueError, KeyError, FileNotFoundError, TimeoutError) as exc:
         print(f"channel remove failed: {exc}", file=sys.stderr)
         return 1
 
-    suffix = " (data deleted)" if args.purge else ""
+    suffix = ""
+    if args.purge:
+        suffix = " (data deleted)" if deleted else " (no data found to delete)"
     print(f"removed channel '{args.channel}' from {where}{suffix}")
+    if args.purge and not deleted:
+        print(
+            f"warning: --purge deleted nothing: the data of '{args.channel}' is "
+            f"not stored under a path apairo can attribute to it alone (a "
+            f"folder shared with other channels, or a suffixed channel with no "
+            f"matching file); remove it by hand if it is not wanted.",
+            file=sys.stderr,
+        )
     return 0
 
 

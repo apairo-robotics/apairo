@@ -896,7 +896,13 @@ def set_alias(
 
 
 @_locked
-def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) -> dict:
+def remove_channel(
+    root_dir: str | Path,
+    channel: str,
+    *,
+    data: bool = False,
+    deleted: list[Path] | None = None,
+) -> dict:
     """Remove a channel's declaration from ``root_dir/.apairo/channels.yaml``.
 
     The inverse of :func:`register_channel` / :func:`register_raw_channel`: drops
@@ -917,7 +923,12 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
             disk. The raw/preprocessed files are gone for good. Note this deletes
             only ``root_dir/channel``; a *profiled* dataset stores data per
             sequence, so use :meth:`ProfiledDataset.remove_channel` (which
-            cascades across sequences) rather than this primitive there.
+            cascades across sequences) rather than this primitive there. A
+            channel stored in a directory of its own name elsewhere (a table of
+            a shared folder, ``directory: .`` with an ``array_file``) loses that
+            file only, never the folder.
+        deleted: When given, the paths actually deleted are appended to it, so
+            a caller can tell a purge that removed nothing.
 
     Returns:
         The removed channel's metadata entry -- so a caller can tell whether it
@@ -957,6 +968,15 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
                 raise ValueError(
                     f"channel '{channel}': suffix {suffix!r} is not a plain name."
                 )
+        own_file = None
+        if directory and not suffix and directory != channel:
+            array_file = entry.get("array_file")
+            if array_file:
+                own_file = _inside(
+                    root_dir,
+                    str(Path(str(directory)) / str(array_file)),
+                    label=f"channel '{channel}' array_file",
+                )
         sharing = [
             name
             for name in channel_dependents(channels, channel)
@@ -975,7 +995,14 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
     if data:
         import shutil
 
-        if directory and suffix:
+        if directory and not suffix and directory != channel:
+            # Not the channel's own folder: it may hold other channels. Only the
+            # stacked file the channel names is its own.
+            if own_file is not None and own_file.is_file():
+                own_file.unlink()
+                if deleted is not None:
+                    deleted.append(own_file)
+        elif directory and suffix:
             # A suffixed sub-channel shares its directory with another channel
             # (e.g. velodyne_0_intensity <- velodyne_0/*_intensity.npy) -- only
             # the files the loader attributes to it are removed (not a sibling
@@ -993,8 +1020,12 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
                         and frame_stem_is_valid(f.stem[: -len(tail)])
                     ):
                         f.unlink()
+                        if deleted is not None:
+                            deleted.append(f)
         elif target.is_dir() and target != root_dir.resolve():
             shutil.rmtree(target)
+            if deleted is not None:
+                deleted.append(target)
     return entry
 
 

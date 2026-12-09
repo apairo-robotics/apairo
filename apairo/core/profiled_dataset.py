@@ -537,6 +537,21 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         write_manifest(root, manifest)
         return root / CONFIG_DIR / CHANNELS_FILE
 
+    def _record_class_in_manifest(self) -> None:
+        """Note the dataset class in the root manifest when it is missing, as
+        ``init`` does, so ``status`` and ``check`` dispatch through this profile
+        for a dataset first opened from Python. A read-only root is left as it
+        is."""
+        try:
+            manifest = read_manifest(self._root)
+            if manifest.get("class"):
+                return
+            manifest["class"] = type(self).__name__
+            manifest.setdefault("name", self._root.name)
+            write_manifest(self._root, manifest)
+        except OSError:
+            pass
+
     @classmethod
     def unregistered_channels(cls, directory: str | Path) -> dict[str, str]:
         """Directories that look like channels but are in neither the profile nor
@@ -554,7 +569,12 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
 
     @classmethod
     def remove_channel(
-        cls, directory: str | Path, key: str, *, data: bool = False
+        cls,
+        directory: str | Path,
+        key: str,
+        *,
+        data: bool = False,
+        deleted: list[Path] | None = None,
     ) -> dict:
         """Remove a channel, profile-aware (overrides
         :meth:`ConfigurableDataset.remove_channel`).
@@ -569,6 +589,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             directory: Dataset root directory.
             key: Channel name to remove (the profile's canonical name).
             data: Also delete the channel's per-sequence data (destructive).
+            deleted: When given, the paths actually deleted are appended to it.
         """
         entry = _remove_channel(directory, key, data=False)
         if data:
@@ -581,6 +602,10 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                     shutil.rmtree(target, ignore_errors=True)
                 elif target.exists():
                     target.unlink()
+                else:
+                    continue
+                if deleted is not None:
+                    deleted.append(target)
         return entry
 
     def _channel_storage(self, key: str) -> list[Path]:
@@ -668,6 +693,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         # .apairo is the source of truth: raw channels present + preprocessed channels created.
         config = self._load_or_create_config(self._root)
         channels: dict = config.get("channels", {})
+        self._record_class_in_manifest()
 
         # Aliases: a channel may expose a public ``alias``; requests and
         # ``sample.data`` speak the alias, while file discovery and the profile
@@ -688,11 +714,25 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         to_real = {alias: real for real, alias in self._alias_of.items()}
 
         if keys is None:
-            keys = [
-                self._alias_of.get(k, k)
+            # The profile decides the default channels, not the snapshot
+            # channels.yaml held when it was written: the declared raw channels
+            # of the profile, then the modalities present on disk but not yet
+            # declared.
+            defaults = [
+                k
                 for k, v in channels.items()
-                if v.get("kind", "raw") == "raw" and not self._modalities[k].optional
+                if v.get("kind", "raw") == "raw"
+                and k in self._modalities
+                and not self._modalities[k].optional
             ]
+            defaults += [
+                k
+                for k in sorted(self.available_keys)
+                if k not in channels
+                and not self._modalities[k].optional
+                and self._is_present(self._root, k)
+            ]
+            keys = [self._alias_of.get(k, k) for k in defaults]
 
         # Normalize each requested key (alias *or* real name) to its real
         # channel name, and remember the public name it is exposed under so the
@@ -719,6 +759,13 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                     )
                 raw_keys.append(k)
             elif ch.get("kind", "raw") == "raw":
+                if k not in self._modalities:
+                    raise KeyError(
+                        f"Key '{k}' is a raw channel declared in '{self._root}' "
+                        f"but not in the {type(self).__name__} profile, which a "
+                        f"profiled dataset cannot read. Profile keys: "
+                        f"{sorted(self._modalities)}."
+                    )
                 raw_keys.append(k)
             else:
                 derived_keys.append(k)
