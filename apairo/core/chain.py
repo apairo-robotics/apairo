@@ -657,6 +657,9 @@ def _build(
             warnings.filterwarnings(
                 "ignore", message="synchronize\\(\\) reads the stored"
             )
+            warnings.filterwarnings(
+                "ignore", message="synchronize\\(\\) without reference picked"
+            )
             built = ins[0].synchronize(**kwargs)
     else:
         method = getattr(ins[0], node.op)

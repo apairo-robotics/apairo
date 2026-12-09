@@ -238,10 +238,10 @@ gives on a recording with channels the chain does not read.
 - `epoch_unit` now follows its documented widths (19 digits ns, 16 us, 13 ms,
   10 s), so a 9-digit counter is no longer taken for epoch seconds and `apairo
   declare` no longer writes an active seconds key for it.
-- `synchronize()` without `reference` on a root now uses one reference for
-  every sequence (the first sequence's lowest-frequency channel) instead of
-  letting clock jitter pick a different one per sequence; documented in
-  `docs/synchronization.md`.
+- `synchronize()` without `reference` on a root warns once when its
+  sequences pick different references (clock jitter decides between equal
+  rates), and says to pass `reference=`; each sequence still picks its own,
+  as in 0.11.0. Documented in `docs/synchronization.md`.
 - `filter()` accepts a `range` or a tuple of indices, the form the slice
   refusal recommends (`ds.filter(range(0, 3))` used to raise `TypeError`).
 - `tolerance` keeps an event whose gap equals the tolerance exactly, whatever

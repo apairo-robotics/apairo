@@ -463,6 +463,8 @@ def test_reference_none_on_a_root_keeps_each_sequence_clock(tmp_path):
     frames as the dataset: each sequence keeps its own reference.
 
     Review 2026-12-09: the first sequence's reference was imposed on all.
+    Review 2026-12-09, relecture 0.11.1: the sequences' references differ here,
+    so the replay must drop the frozen one.
     """
     _channel(
         tmp_path / "s1",
@@ -486,9 +488,13 @@ def test_reference_none_on_a_root_keeps_each_sequence_clock(tmp_path):
         tmp_path / "s2", "cam", 200 + np.arange(5) * 0.2, [_lidar(i) for i in range(5)]
     )
     root = RawDataset(tmp_path, keys=["lidar", "cam"])
-    ds = root.synchronize()
-    view = ds.inference(["lidar", "cam"])
-    assert len(view) == len(ds)
+    with pytest.warns(UserWarning, match="reference="):
+        ds = root.synchronize()
+    assert [v.reference for v in ds.datasets] == ["lidar", "cam"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # the replay does not warn again
+        view = ds.inference(["lidar", "cam"])
+    assert len(view) == len(ds) == 10
     assert [view[i].timestamp for i in range(len(view))] == [
         ds[i].timestamp for i in range(len(ds))
     ]
