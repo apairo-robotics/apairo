@@ -113,3 +113,27 @@ def test_cache_supports_transform(ds):
 
 def test_cache_repr(ds):
     assert "CachedDataset" in repr(ds.cache())
+
+
+def test_cache_keys_come_from_parent_not_first_sample():
+    """An asynchronous cache keeps every channel, and a concat of caches keeps
+    every event's data (Review 2026-12-09)."""
+
+    class Async(AbstractDataset):
+        _keys = ["imu", "lidar"]
+
+        @property
+        def is_synchronous(self):
+            return False
+
+        def __len__(self):
+            return 4
+
+        def _load(self, idx):
+            key = "imu" if idx % 2 == 0 else "lidar"
+            return Sample(data={key: np.array([idx])}, timestamp=float(idx))
+
+    cached = Async().cache()
+    assert cached.keys == ["imu", "lidar"]
+    both = cached.concat(cached)
+    assert all(both[i].data for i in range(len(both)))
