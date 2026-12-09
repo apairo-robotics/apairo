@@ -592,12 +592,21 @@ def read_declaration(path: str | Path) -> dict[str, dict]:
     * ``kind: preprocess`` is refused -- provenance belongs to ``.apairo``;
     * ``sources`` / ``recipe`` are refused for the same reason.
 
+    A declaration with no ``channels`` key declares nothing (``{}``); it still
+    marks its directory as a sequence.
+
     Unknown fields follow the schema's tolerant policy (ignored at load;
     surfaced by :func:`verify_declaration` / ``apairo status``).
     """
     path = Path(path)
     with open(path) as f:
         data = yaml.safe_load(f)
+    if (
+        isinstance(data, dict)
+        and data.get("channels") is None
+        and "channels" not in data
+    ):
+        data = {**data, "channels": {}}  # `version: 1` alone: a declaration of nothing
     if not isinstance(data, dict) or not isinstance(data.get("channels"), dict):
         raise ValueError(
             f"Declaration '{path}' must be a mapping with a 'channels' mapping "

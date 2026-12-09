@@ -125,6 +125,21 @@ class BinFormat(Format):
         size = (directory / files[0]).stat().st_size  # sized, not read
         return Facts(frames=len(files), shape=[size // 16, 4], dtype="float32")
 
+    def sample_issues(self, key: str, directory: Path, files: list[str]) -> list[str]:
+        # Frames of another width (6 with a ring and a time) read without error
+        # whenever the size happens to divide; one that does not gives it away.
+        step = max(1, len(files) // 8)
+        for name in [*files[::step], *files[-1:]]:
+            if (directory / name).stat().st_size % 16:
+                return [
+                    f"channel '{key}': {name} is not a whole number of (x, y, z, "
+                    f"intensity) float32 points (its size is not a multiple of 16 "
+                    f"bytes); the `bin` format reads 4 values per point, so frames "
+                    f"with more columns would be misread -- read them with another "
+                    f"format (npy, or a plugin)"
+                ]
+        return []
+
 
 class PcdFormat(Format):
     """One PCL ``.pcd`` point cloud per frame; ``fields`` pins the columns kept,

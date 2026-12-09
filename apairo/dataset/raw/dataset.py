@@ -223,8 +223,13 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         # top still loads as a root.
         # A root whose manifest or sub-directories already are sequences stays a
         # root even if a stray folder of files sits beside them (calib/K.npy).
-        if config_exists(path) or (
-            self._is_sequence_layout(path) and not self._holds_sequences(path, declare)
+        if (
+            config_exists(path)
+            or _declares_channels_in(path, declare)
+            or (
+                self._is_sequence_layout(path)
+                and not self._holds_sequences(path, declare)
+            )
         ):
             is_sequence = True
         elif _is_dataset_root(path, declare):
@@ -465,12 +470,23 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
 
         # type(self) so a profiled subclass (e.g. TartanKittiDataset) builds
         # sequences of its own kind, keeping its channel profile.
-        super()._init_root(
-            root,
-            seq_dirs,
-            lambda d: type(self)(d, keys=keys, declare=declare, declare_base=base),
-            build_index=True,
-        )
+        try:
+            super()._init_root(
+                root,
+                seq_dirs,
+                lambda d: type(self)(d, keys=keys, declare=declare, declare_base=base),
+                build_index=True,
+            )
+        except (ValueError, KeyError) as exc:
+            names = ", ".join(d.name for d in seq_dirs[:3])
+            raise type(exc)(
+                f"{exc.args[0] if exc.args else exc} -- '{root}' was read as a root "
+                f"of {len(seq_dirs)} sequences ({names}"
+                f"{', ...' if len(seq_dirs) > 3 else ''}). If it is one sequence "
+                f"whose channels sit in sub-folders (<sensor>/data), declare it as "
+                f"one: an apairo.yaml in it, or declare=, naming each channel's "
+                f"`loader` and `directory` (e.g. directory: lidar/data)."
+            ) from exc
 
     # ------------------------------------------------------------------ hooks
 

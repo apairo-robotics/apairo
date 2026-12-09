@@ -64,11 +64,13 @@ def _bare_channel_entries(directory: Path) -> dict[str, dict]:
         entries[name] = {"kind": "raw", "loader": frames.name, "directory": "."}
         for suffix, frag in _suffix_channel_entries(directory, frames.name).items():
             entries[f"{name}_{suffix}"] = {"kind": "raw", **frag, "directory": "."}
+    claimed = set(frames.data_files(directory)) if frames is not None else set()
     per_file = [
         (fmt, p.name)
         for fmt in formats()
         if fmt.one_channel_per_file
         for p in fmt.data_files(directory)
+        if frames is None or p not in claimed  # a frame is not also a table
     ]
     for fmt, filename in per_file:
         key = name if (len(per_file) == 1 and not entries) else Path(filename).stem
