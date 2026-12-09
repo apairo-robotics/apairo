@@ -979,3 +979,25 @@ def test_declare_key_hint_reads_sec_fraction_stems_as_one_clock(tmp_path, capsys
     ts = np.asarray(ds.timestamps["cam"])
     assert np.allclose(ts, [float(n) for n in names])
     assert [int(np.asarray(ds.loaders["cam"][i])[0, 0]) for i in range(3)] == [0, 1, 2]
+
+
+def test_declare_quotes_names_yaml_reads_as_non_strings(tmp_path):
+    """Review 2026-12-09 (core-cli#5): channel directories named 0, 2011_09_26
+    or yes are written quoted, so the scaffold reads back and loads."""
+    import yaml
+
+    from apairo.dataset.raw import RawDataset
+
+    seq = tmp_path / "seq"
+    for name in ("0", "2011_09_26", "yes", "caméra", "lidar"):
+        d = seq / name
+        d.mkdir(parents=True)
+        for i in range(3):
+            np.save(d / f"{i:06d}.npy", np.zeros((2, 3), np.float32))
+        np.savetxt(d / "timestamps.txt", 1.7e9 + np.arange(3) * 0.1, fmt="%.6f")
+    assert _run(["declare", str(seq)]) == 0
+    text = (seq / "apairo.yaml").read_bytes()
+    assert text.isascii()
+    channels = yaml.safe_load(text)["channels"]
+    assert set(channels) == {"0", "2011_09_26", "yes", "caméra", "lidar"}
+    assert set(RawDataset(seq).keys) == set(channels)
