@@ -1662,7 +1662,7 @@ def verify_manifest(root_dir: str | Path) -> list[str]:
                     )
             issues += [
                 f"dataset.yaml: sequence '{d.name}' is on disk but not listed in "
-                f"'sequences' (run `apairo init` to add it)"
+                f"'sequences', so not loaded (run `apairo init` to add it)"
                 for d in sorted(base.iterdir())
                 if d.is_dir()
                 and not d.name.startswith(".")

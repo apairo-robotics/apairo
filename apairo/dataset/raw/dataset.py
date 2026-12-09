@@ -38,7 +38,6 @@ Usage::
 
 from __future__ import annotations
 
-import warnings
 from pathlib import Path
 
 import yaml
@@ -451,27 +450,6 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
                 for s in listed
                 if is_seq(root / safe_config_name(s, label="dataset.yaml sequence"))
             ]
-            # A sequence added after the manifest was written is still data of
-            # this root (status and check count it): load it after the listed
-            # ones, and say how to put it in the manifest.
-            extra = sorted(
-                d
-                for d in root.iterdir()
-                if d.is_dir()
-                and not d.name.startswith(".")
-                and d not in seq_dirs
-                and d.name not in listed
-                and is_seq(d)
-            )
-            if extra:
-                warnings.warn(
-                    f"{root / CONFIG_DIR / _MANIFEST_FILE} does not list "
-                    f"{[d.name for d in extra]}; loading them after the listed "
-                    f"sequences. Run `apairo init {root}` to add them to the "
-                    f"manifest.",
-                    stacklevel=3,
-                )
-                seq_dirs += extra
         else:
             seq_dirs = sorted(
                 d
