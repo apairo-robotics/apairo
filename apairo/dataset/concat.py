@@ -115,6 +115,22 @@ class ConcatDataset(AbstractDataset):
         return np.concatenate([ds.frame_sequence_ids for ds in self.datasets])
 
     @functools.cached_property
+    def _frame_segment_ids(self) -> np.ndarray:
+        """Which child -- recursively, which leaf recording -- each global
+        frame comes from. Unlike :attr:`frame_sequence_ids` it tells apart two
+        children that share an id (or have none), so ``window()`` never
+        reaches across the seam between two concatenated recordings."""
+        parts = []
+        base = 0
+        for ds in self.datasets:
+            inner = getattr(ds, "_frame_segment_ids", None)
+            if inner is None:
+                inner = np.zeros(len(ds), dtype=np.intp)
+            parts.append(inner + base)
+            base += int(inner.max()) + 1 if len(inner) else 0
+        return np.concatenate(parts)
+
+    @functools.cached_property
     def frame_stems(self) -> np.ndarray:
         """Filename stem per global frame, concatenated from the children."""
         return np.concatenate([ds.frame_stems for ds in self.datasets])
