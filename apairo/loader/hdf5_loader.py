@@ -46,6 +46,7 @@ class _Handle:
         self.path = Path(path)
         self._file = None
         self._pid: int | None = None
+        self._datasets: dict = {}  # path in the file -> h5py.Dataset, for this handle
 
     def __call__(self):
         if self._file is None or self._pid != os.getpid():
@@ -58,15 +59,27 @@ class _Handle:
 
             self._file = h5py.File(self.path, "r")
             self._pid = os.getpid()
+            self._datasets = {}
         return self._file
+
+    def dataset(self, name: str):
+        """The array ``name``, looked up once per open handle."""
+        found = self._datasets.get(name)
+        if found is None:
+            f = self()
+            if name not in f:
+                raise KeyError(f"{self.path.name} has no array '{name}'")
+            found = self._datasets[name] = f[name]
+        return found
 
     def close(self) -> None:
         if self._file is not None and self._pid == os.getpid():
             self._file.close()
         self._file = None
+        self._datasets = {}
 
     def __getstate__(self):  # pickled into DataLoader workers without the handle
-        return {"path": self.path, "_file": None, "_pid": None}
+        return {"path": self.path, "_file": None, "_pid": None, "_datasets": {}}
 
 
 class Hdf5ArrayLoader(AbstractLoader):
@@ -134,11 +147,7 @@ class Hdf5ArrayLoader(AbstractLoader):
         return video
 
     def _dataset(self, path: str | None = None):
-        f = self._handle()
-        name = path or self.array
-        if name not in f:
-            raise KeyError(f"{self.path.name} has no array '{name}'")
-        return f[name]
+        return self._handle.dataset(path or self.array)
 
     def _encoded(self) -> bytes:
         value = self._dataset()[()]
