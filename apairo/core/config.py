@@ -1610,6 +1610,34 @@ def verify_manifest(root_dir: str | Path) -> list[str]:
             f"dataset.yaml: unknown version {version!r} (expected {SCHEMA_VERSION})"
         )
     issues += _unknown(manifest, _MANIFEST_FIELDS, "dataset.yaml")
+
+    listed = manifest.get("sequences")
+    if listed:
+        if not isinstance(listed, list) or not all(isinstance(s, str) for s in listed):
+            issues.append(
+                f"dataset.yaml: 'sequences' must be a list of directory names, "
+                f"got {listed!r} (quote names such as '00000': YAML reads 00000 "
+                f"as a number)"
+            )
+        else:
+            from apairo.dataset.raw.dataset import _is_sequence_dir
+
+            base = Path(root_dir)
+            for name in listed:
+                if not (base / name).is_dir():
+                    issues.append(
+                        f"dataset.yaml: sequence '{name}' is listed but is not a "
+                        f"directory of the root"
+                    )
+            issues += [
+                f"dataset.yaml: sequence '{d.name}' is on disk but not listed in "
+                f"'sequences' (run `apairo init` to add it)"
+                for d in sorted(base.iterdir())
+                if d.is_dir()
+                and not d.name.startswith(".")
+                and d.name not in listed
+                and _is_sequence_dir(d)
+            ]
     return issues
 
 

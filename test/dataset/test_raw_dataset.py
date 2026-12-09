@@ -958,3 +958,26 @@ def test_root_synchronize_uses_one_default_reference(tmp_path):
         _write_channels(seq, {"lidar": "npys", "camera": "npys"})
     view = RawDataset(root).synchronize()
     assert len({v.reference for v in view.datasets}) == 1
+
+
+def test_verify_manifest_checks_sequences(root_dataset):
+    """Review 2026-12-09: verify_manifest looked at nothing of `sequences`."""
+    from apairo.core.config import verify_manifest
+
+    root = root_dataset[0] if isinstance(root_dataset, tuple) else root_dataset
+    _write_manifest(root, "x", ["seq_b", "ghost"])
+    issues = " ".join(verify_manifest(root))
+    assert "'ghost' is listed but is not a directory" in issues
+    assert "'seq_a' is on disk but not listed" in issues
+    _write_manifest(root, "x", [0, 1])
+    assert "must be a list of directory names" in " ".join(verify_manifest(root))
+
+
+def test_a_listed_sequence_missing_on_disk_is_a_config_error(root_dataset):
+    """Review 2026-12-09: a listed but absent sequence was skipped silently."""
+    from apairo.core.config import ConfigError
+
+    root = root_dataset[0] if isinstance(root_dataset, tuple) else root_dataset
+    _write_manifest(root, "x", ["seq_a", "seq_b", "ghost"])
+    with pytest.raises(ConfigError, match="ghost"):
+        RawDataset(root)

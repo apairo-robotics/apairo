@@ -418,6 +418,13 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
                 )
             # Names from a file that may have come with the dataset: a sequence
             # is a directory of this root, never a path out of it.
+            for s in listed:
+                if not (root / safe_config_name(s, label="dataset.yaml sequence")).is_dir():
+                    raise ConfigError(
+                        f"{root / CONFIG_DIR / _MANIFEST_FILE}: sequence {s!r} is "
+                        f"listed but is not a directory of {root}. Remove it from "
+                        f"'sequences' or restore the directory."
+                    )
             seq_dirs = [
                 root / safe_config_name(s, label="dataset.yaml sequence")
                 for s in listed
