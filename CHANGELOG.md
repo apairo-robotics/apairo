@@ -53,9 +53,6 @@ review of 2026-12-09; each has a test built from its reproduction:
 - Integer nanosecond/microsecond/millisecond keys are converted with one
   rounding (`int / 10**k`), so tolerance-0 matches against a clock written as
   `ns / 1e9` are no longer lost.
-- calibration.yaml entries are read by their `parent`/`child` fields, not
-  their name; `apairo check` reports a name that contradicts the fields and a
-  bare matrix not named `<parent>_to_<child>`.
 - A channel whose declared `directory:` does not exist is now missing
   (KeyError when requested) instead of silently reading the folder that bears
   its name.
@@ -202,6 +199,12 @@ gives on a recording with channels the chain does not read.
   change:** on a recording with more channels than the chain reads, `on()` can
   give frames that the training data, synchronized on all channels, did not
   have; the inference view on its own data is unchanged.
+- **Breaking:** `calibration.yaml` entries are read by their `parent`/`child`
+  fields, not their name: an entry `lidar_factory` with parent `base` and
+  child `lidar` is now `cal["base_to_lidar"]`, and `cal["lidar_factory"]`
+  raises `KeyError`. Two entries on the same edge give one key; reading warns,
+  naming both, and the later entry wins. `apairo check` reports a name that
+  contradicts the fields and a bare matrix not named `<parent>_to_<child>`.
 - `run_preprocess(reuse=True)`: the recipe hashes `get_config()` when the
   preprocessor has one, so a change to a private parameter now regenerates the
   output instead of keeping the stale one.
