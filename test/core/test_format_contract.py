@@ -178,9 +178,11 @@ def test_an_installed_plugin_is_a_channel_like_any_other(tmp_path, plugins, caps
 
     code, out = _cli(["init", str(seq)], capsys)
     assert code in (0, None), out
-    code, out = _cli(["check", str(seq), "--json"], capsys)
-    assert code == 1
-    assert any("'lidar': no clock" in i for i in json.loads(out)["issues"])
+    # Detected, not declared, no clock: set aside while 'cam' loads.
+    with pytest.warns(UserWarning, match="'lidar'.*no clock"):
+        assert RawDataset(seq).keys == ["cam"]
+    with pytest.raises(ValueError, match="No timestamps.txt for 'lidar'"):
+        RawDataset(seq, keys=["lidar", "cam"])
 
     _cli(["declare", str(seq)], capsys)
     declaration = (seq / "apairo.yaml").read_text()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -277,14 +278,17 @@ class AsyncLayoutDataset(AbstractDataset):
         # Human declarations overlay the machine registry, per channel and per
         # field, least specific first: the root's propagated declaration, the
         # sequence's own apairo.yaml, then an explicit declare= file.
+        declared_names: set[str] = set()  # what a human named, not what a scan found
+        layers = []
         if declare_base is not None:
-            channels = merge_declared_channels(channels, read_declaration(declare_base))
+            layers.append(read_declaration(declare_base))
         if declaration_exists(directory):
-            channels = merge_declared_channels(
-                channels, read_declaration(declaration_path(directory))
-            )
+            layers.append(read_declaration(declaration_path(directory)))
         if declare is not None:
-            channels = merge_declared_channels(channels, read_declaration(declare))
+            layers.append(read_declaration(declare))
+        for layer in layers:
+            channels = merge_declared_channels(channels, layer)
+            declared_names.update(layer)
         self._alias_of: dict[str, str] = {
             k: v["alias"] for k, v in channels.items() if v.get("alias")
         }
@@ -395,6 +399,7 @@ class AsyncLayoutDataset(AbstractDataset):
             # does not hold -- skip them here instead of failing the sequence.
             # An explicitly requested channel still errors below.
             keys = [k for k in keys if k in self._files]
+            keys = self._drop_clockless_detected(keys, declared_names, directory)
         missing = set(keys) - set(self._files)
         if missing:
             raise KeyError(f"Keys not found in dataset directory: {missing}")
@@ -402,6 +407,38 @@ class AsyncLayoutDataset(AbstractDataset):
         self._keys: list[str] = []
         self._set_keys(keys)
         self._init()
+
+    def _drop_clockless_detected(
+        self, keys: list[str], declared: set[str], directory: Path
+    ) -> list[str]:
+        """Load-everything mode: set aside a channel the scan found (nobody
+        declared it) that has no clock -- a static ``map/``, a ``logs/`` folder --
+        instead of refusing the whole sequence. One warning names them. A
+        declared channel, or one asked for in ``keys=[...]``, still errors."""
+        providers = getattr(self, "_key_providers", {})
+        named = {self._public(n) for n in declared}
+        kept: list[str] = []
+        dropped: list[str] = []
+        for k in keys:
+            clocked = (
+                k in named
+                or self._declaration(k).meta.get("kind", "raw") != "raw"
+                or k in providers
+                or k in self._timestamp_aliases
+                or self._declaration(k).key
+                or (Path(self._files[k]) / "timestamps.txt").exists()
+            )
+            (kept if clocked else dropped).append(k)
+        if dropped and kept:  # nothing left to load: the usual error says why
+            names = ", ".join(f"'{k}'" for k in dropped)
+            warnings.warn(
+                f"Channel(s) {names} in '{directory.name}' have no clock "
+                f"(no timestamps.txt, `key` or `timestamps_from`) and are not "
+                f"loaded. To load one, declare its clock in apairo.yaml; to "
+                f"silence this, pass keys=[...].",
+                stacklevel=3,
+            )
+        return kept if kept else keys
 
     # ------------------------------------------------------------------ alias
 

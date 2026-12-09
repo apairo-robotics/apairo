@@ -385,9 +385,12 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
             except ConfigError:
                 name = None  # an unreadable manifest is rewritten below
         sequences = sorted(
-            d.name
-            for d in root.iterdir()
-            if d.is_dir() and not d.name.startswith(".") and config_exists(d)
+            (
+                d.name
+                for d in root.iterdir()
+                if d.is_dir() and not d.name.startswith(".") and config_exists(d)
+            ),
+            key=lambda n: _natural_key(Path(n)),
         )
         channels: dict = {}
         for seq in sequences:
@@ -482,15 +485,17 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
                 build_index=True,
             )
         except (ValueError, KeyError) as exc:
+            if keys is not None:  # a mistyped key is not a detection failure
+                raise
             names = ", ".join(d.name for d in seq_dirs[:3])
-            raise type(exc)(
-                f"{exc.args[0] if exc.args else exc} -- '{root}' was read as a root "
-                f"of {len(seq_dirs)} sequences ({names}"
+            exc.add_note(
+                f"'{root}' was read as a root of {len(seq_dirs)} sequences ({names}"
                 f"{', ...' if len(seq_dirs) > 3 else ''}). If it is one sequence "
                 f"whose channels sit in sub-folders (<sensor>/data), declare it as "
                 f"one: an apairo.yaml in it, or declare=, naming each channel's "
                 f"`loader` and `directory` (e.g. directory: lidar/data)."
-            ) from exc
+            )
+            raise
 
     # ------------------------------------------------------------------ hooks
 

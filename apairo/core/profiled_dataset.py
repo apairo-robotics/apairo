@@ -1553,7 +1553,10 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             "name": manifest.get("name", root.name),
             "root": str(root),
             "layout": {"fixed": fixed},
-            "sequences": sorted({d.name for d in self._sequence_dirs()}),
+            "sequences": sorted(
+                {d.name for d in self._sequence_dirs()},
+                key=lambda n: _natural_key(Path(n)),
+            ),
             "splits": self.splits,
             "calibration": sorted(read_calibration(root)),
             "raw": {"present": present, "missing": missing, "channels": raw_channels},

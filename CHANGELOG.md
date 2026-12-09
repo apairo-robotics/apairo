@@ -53,7 +53,8 @@ Each comes with a test built from the case that hit it.
 - Fixed: channels_needed() no longer counts the output of a window reducer as
   a channel the source must provide, so on() replays such chains.
 - Added: synchronize() warns, naming the channel and the count, when a channel
-  left out of method= drops 10% or more of the reference frames.
+  left out of method= (and of tolerance=) drops 10% or more of the reference
+  frames; a root warns once per channel, not once per sequence.
 - Added: synchronize() warns when a channel has repeated timestamps and the
   docs state which event previous, nearest and next take among events sharing
   a stamp.
@@ -61,13 +62,18 @@ Each comes with a test built from the case that hit it.
   instants become equal or out of order in float64 seconds.
 - Docs: concepts.md states that a synchronized view keeps its clock in
   reference_timestamps.
-- Changed: concat() refuses datasets from different roots that share a
-  sequence name; a root now lists its sequences in natural order (demo_2
-  before demo_10).
+- Changed: concat() of roots that share a sequence name qualifies the ids
+  (`lift/demo_0`) instead of leaving them ambiguous; a root now lists its
+  sequences in natural order (demo_2 before demo_10), also in the manifest
+  `apairo init` writes, so the global frame indices of a root listing such
+  names change.
+- Changed: with keys=None, a channel the scan detected (not declared) that has
+  no clock is set aside with one warning naming it, as long as another channel
+  loads; a declared channel or one named in keys=[...] still errors.
 - Faster row reads in the HDF5 and zarr loaders: the HDF5 loader looks the
   dataset up once per open handle instead of on every row, and the zarr loader
-  keeps a window of rows (up to 8 MiB) so a sequential pass decodes each chunk
-  once instead of once per row.
+  keeps the rows of the chunk last read (at most 8 MiB) so a sequential pass
+  decodes each chunk once instead of once per row.
 
 ### Fixed
 

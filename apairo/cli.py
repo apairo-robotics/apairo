@@ -60,7 +60,7 @@ from apairo.core.config import (
 from apairo.core.formats import Facts, Format, find_format, get_format
 from apairo.core.keys import epoch_unit
 from apairo.core.naming import channel_frame_files
-from apairo.core.profiled_dataset import ProfiledDataset
+from apairo.core.profiled_dataset import ProfiledDataset, _natural_key
 from apairo.core.views import read_views, verify_views
 from apairo.dataset.async_layout.dataset import (
     NoNewChannels,
@@ -230,8 +230,22 @@ def _key_file_issues(
     return []
 
 
+def _declared_names(seq_dir: Path, declare: Path | None) -> set[str]:
+    """The channels a human declared (inherited, in-tree or ``--declare``), as
+    opposed to those a scan detected."""
+    own = declaration_path(seq_dir) if declaration_exists(seq_dir) else None
+    names: set[str] = set()
+    for decl in (inherited_declaration(seq_dir), own, declare):
+        if decl is not None and Path(decl).is_file():
+            try:
+                names.update(read_declaration(decl))
+            except ValueError:
+                pass
+    return names
+
+
 def _clock_coverage_issues(
-    seq_dir: Path, cfg: dict, cache: dict | None = None
+    seq_dir: Path, cfg: dict, cache: dict | None, declared: set[str]
 ) -> list[str]:
     """A channel with no clock at all, or whose clock -- its own
     ``timestamps.txt``, or the one it borrows with ``timestamps_from`` -- does not
@@ -240,6 +254,7 @@ def _clock_coverage_issues(
     ``key: {name: ...}`` one is parsed by loading, which sorts it."""
     alias_to_real = {m.get("alias"): k for k, m in cfg.items() if isinstance(m, dict)}
     issues: list[str] = []
+    aside: list[str] = []
     for ch, meta in sorted(cfg.items()):
         if not isinstance(meta, dict):
             continue
@@ -268,6 +283,9 @@ def _clock_coverage_issues(
             src_meta: dict = found if isinstance(found, dict) else {}
             clock = _read_timestamps(seq_dir / str(src_meta.get("directory", src_real)))
             where = f"borrowed from '{src}' via timestamps_from"
+        elif ch not in declared and meta.get("kind", "raw") == "raw":
+            aside.append(ch)  # detected, not declared: see below
+            continue
         else:
             issues.append(
                 f"channel '{ch}': no clock -- no timestamps.txt, `key` or "
@@ -284,6 +302,15 @@ def _clock_coverage_issues(
                 f"in its clock ({where}) -- every frame needs exactly one; loading "
                 f"refuses this channel"
             )
+    # A detected channel with no clock is set aside by loading, with a warning,
+    # as long as something else loads; when nothing does, it is the failure.
+    if aside and len(aside) == sum(isinstance(m, dict) for m in cfg.values()):
+        issues += [
+            f"channel '{ch}': no clock -- no timestamps.txt, `key` or "
+            f"`timestamps_from`; loading refuses it (`apairo declare` suggests "
+            f"a `key` when the filenames or a table column carry one)"
+            for ch in aside
+        ]
     return issues
 
 
@@ -454,7 +481,9 @@ def _seq_info(seq_dir: Path, declare: Path | None = None) -> dict:
         issues = []
         loaded = _declared_over(seq_dir, _detected_channels(seq_dir, declare), declare)
     issues += verify_declaration(declaration_path(seq_dir), seq_dir)
-    issues += _clock_coverage_issues(seq_dir, loaded, cache)
+    issues += _clock_coverage_issues(
+        seq_dir, loaded, cache, _declared_names(seq_dir, declare)
+    )
     issues += _sample_issues(seq_dir, loaded, cache)
     issues += verify_views(seq_dir)
     if not issues and (refusal := _load_refusal(seq_dir, declare)):
@@ -512,7 +541,7 @@ def _is_sequence(path: Path, declare: Path | None = None) -> bool:
 def _sequence_dirs(root: Path) -> list[Path]:
     return [
         d
-        for d in sorted(root.iterdir())
+        for d in sorted(root.iterdir(), key=_natural_key)
         if d.is_dir() and not d.name.startswith(".") and _is_sequence_dir(d)
     ]
 

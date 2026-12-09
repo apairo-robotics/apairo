@@ -30,15 +30,17 @@ def test_a_clock_file_holds_one_time_per_line(tmp_path):
     assert load_timestamps(path).shape == (1,)
 
 
-def test_a_channel_named_like_a_format_still_needs_a_clock(tmp_path):
+def test_a_channel_named_like_a_format_without_a_clock_is_set_aside(tmp_path):
     for name in ("lidar", "npy"):
         d = tmp_path / name
         d.mkdir()
         for i in range(3):
             np.save(d / f"{i:06d}.npy", np.full(2, float(i)))
     np.savetxt(tmp_path / "lidar" / "timestamps.txt", np.arange(3) * 0.1)
+    with pytest.warns(UserWarning, match="'npy'.*no clock"):
+        assert RawDataset(tmp_path).keys == ["lidar"]
     with pytest.raises(ValueError, match="No timestamps.txt for 'npy'"):
-        RawDataset(tmp_path)
+        RawDataset(tmp_path, keys=["lidar", "npy"])
 
 
 @pytest.mark.parametrize("rows", [2, 8])
