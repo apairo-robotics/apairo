@@ -6,6 +6,7 @@ import pytest
 from apairo import Interpolator
 from apairo.core import AbstractDataset, FilteredView, Sample
 from apairo.dataset.async_layout import AsyncLayoutDataset
+from apairo.dataset.stream import StreamDataset
 
 
 class LerpInterp(Interpolator):
@@ -504,3 +505,20 @@ def test_an_event_exactly_at_the_tolerance_is_kept(method, t0):
     ref = "camera" if method == "previous" else "lidar"
     view = ds.synchronize(reference=ref, method=method, tolerance=0.05)
     assert len(view) == 1000
+
+
+def test_sync_warns_about_unlisted_channel_dropping_frames():
+    """Friction F-14, cas concrets 2026-12-09."""
+    t = np.arange(0, 10, 0.1)
+    late = np.arange(5.0, 10, 0.05)
+    ds = StreamDataset({"a": (t, list(t)), "gt": (late, list(late))})
+    with pytest.warns(UserWarning, match=r"'gt'.*drops 50 of 100"):
+        ds.synchronize(reference="a", method={"a": "previous"})
+
+
+def test_sync_warns_about_repeated_stamps():
+    """Friction F-07, cas concrets 2026-12-09."""
+    t = np.arange(5.0)
+    ds = StreamDataset({"a": (t, list(t)), "b": (np.repeat(t, 2), list(range(10)))})
+    with pytest.warns(UserWarning, match=r"'b'.*repeated timestamps"):
+        ds.synchronize(reference="a")
