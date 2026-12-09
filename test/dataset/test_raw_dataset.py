@@ -940,3 +940,21 @@ def test_root_with_stray_folder_of_files_stays_a_root(tmp_path):
     ds = RawDataset(root)
     assert len(ds.sequences) == 2
     assert not (root / CONFIG_DIR / "channels.yaml").exists()
+
+
+def test_root_synchronize_uses_one_default_reference(tmp_path):
+    """Review 2026-12-09: equal nominal rates must not give each sequence its
+    own default reference."""
+    root = tmp_path / "root"
+    for name, (p_lidar, p_cam) in {"s1": (0.10001, 0.1), "s2": (0.1, 0.10001)}.items():
+        seq = root / name
+        n = 50
+        _make_npys_channel(
+            seq, "lidar", [np.zeros(1)] * n, 100 + np.arange(n) * p_lidar
+        )
+        _make_npys_channel(
+            seq, "camera", [np.zeros(1)] * n, 100.03 + np.arange(n) * p_cam
+        )
+        _write_channels(seq, {"lidar": "npys", "camera": "npys"})
+    view = RawDataset(root).synchronize()
+    assert len({v.reference for v in view.datasets}) == 1
