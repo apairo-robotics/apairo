@@ -188,6 +188,86 @@ Crashes on plausible input, from the same review:
   `calib/K.npy`) sits beside its sequences, instead of reading it as a
   sequence and leaving a blocking `channels.yaml`.
 
+### Contracts made explicit, from the same review
+
+Some of these change behaviour; the first one changes the frames `on()`
+gives on a recording with channels the chain does not read.
+
+- `Chain.on()` now synchronizes a source as if it held only
+  `channels_needed()`, as a live source subscribed to them does. A channel the
+  chain does not read no longer drops frames, and its entries in
+  `synchronize(method=..., tolerance=...)` are ignored. A source holding
+  exactly `channels_needed()` no longer fails with "method/tolerance maps
+  unknown channels" (also after `inference()` pruned the channel). **Behaviour
+  change:** on a recording with more channels than the chain reads, `on()` can
+  give frames that the training data, synchronized on all channels, did not
+  have; the inference view on its own data is unchanged.
+- `run_preprocess(reuse=True)`: the recipe hashes `get_config()` when the
+  preprocessor has one, so a change to a private parameter now regenerates the
+  output instead of keeping the stale one.
+- `run_preprocess`: a sequence output whose rows differ in shape (one label
+  per point, e.g. `TraversabilityFromTrajectory` on scans of varying size) is
+  written per frame (`npys`) instead of as a pickled object array that could
+  not be read back; an object array is never written, and asking for it in a
+  stacked format is refused with a message.
+- `run_preprocess(split=...)` on a split listing frames within sequences now
+  refuses to `reuse` or `overwrite` an output channel that already holds data
+  (it skipped the new split's frames, or deleted the other splits'); run on
+  the whole root instead, or delete the channel.
+- `apairo check` now reads a `key: {file: ...}` clock as loading does, so a
+  sidecar with too few values, a non-finite value or times going back is
+  reported on a sequence that was never initialised instead of answering OK.
+- Opening a profiled dataset from Python now notes its class in
+  `.apairo/dataset.yaml` (a read-only root is left alone), so `apairo status`
+  and `apairo check` read it through its profile instead of as a broken
+  RawDataset.
+- `apairo alias` now refuses a public name already given by an `apairo.yaml`
+  declaration, and `--remove` on a channel whose alias comes from the
+  declaration, naming the file to edit; both used to report success and break
+  loading or do nothing.
+- `apairo channel remove --purge` now says "(data deleted)" only when
+  something was deleted: a table of a shared folder (`directory: .` with an
+  `array_file`) loses its file, never the folder, and a purge that removes
+  nothing warns instead of claiming success. `remove_channel` takes an
+  optional `deleted` list to report the paths removed.
+- A profiled dataset opened without `keys=` now takes its default channels
+  from the profile (declared raw channels plus modalities present on disk)
+  rather than from the snapshot `channels.yaml` held, which raised
+  `KeysEmptyError` or missed modalities copied later; a raw channel outside
+  the profile is refused by name instead of with a bare `KeyError`.
+- `epoch_unit` now follows its documented widths (19 digits ns, 16 us, 13 ms,
+  10 s), so a 9-digit counter is no longer taken for epoch seconds and `apairo
+  declare` no longer writes an active seconds key for it.
+- `synchronize()` without `reference` on a root now uses one reference for
+  every sequence (the first sequence's lowest-frequency channel) instead of
+  letting clock jitter pick a different one per sequence; documented in
+  `docs/synchronization.md`.
+- `filter()` accepts a `range` or a tuple of indices, the form the slice
+  refusal recommends (`ds.filter(range(0, 3))` used to raise `TypeError`).
+- `tolerance` keeps an event whose gap equals the tolerance exactly, whatever
+  the float rounding (a few ulp of margin on the comparison, for matching
+  methods and interpolators).
+- `verify_manifest` (so `apairo check`) now checks `sequences`: type, listed
+  names that are not directories, and sequence folders not listed; a root
+  whose manifest lists a missing directory raises a `ConfigError` naming it;
+  docs quote numeric sequence names (`'00000'`).
+- `ConcatDataset` raises `KeysEmptyError` when the datasets share no channel,
+  refuses asynchronous datasets whose channels differ, and an asynchronous
+  concat no longer reads one channel by index (`load()` mixed event and
+  channel-rank indices; read `ds[idx].data[key]` instead).
+- `register_format()` refuses a built-in name even as the first call of a
+  process; it used to replace the built-in silently when called before any
+  format lookup.
+- Reading a valid ascii PCD with 0 points no longer emits a `UserWarning` from
+  `np.loadtxt`.
+- `export(link=True)` refuses, with a `ValueError`, a file that is a symbolic
+  link resolving outside the source root; without `link=True` the content is
+  copied as before.
+- `export()` of a channel that borrows its clock from an unexported channel
+  whose clock is in its file names (`key: {name: ...}`) now writes that clock
+  as the copy's own `timestamps.txt`; the copy reloads (it raised "no clock
+  declared").
+
 ## [0.11.0] - 2026-11-11
 
 ### Added
