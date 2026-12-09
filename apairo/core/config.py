@@ -976,12 +976,18 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
             # the files the loader attributes to it are removed (not a sibling
             # whose suffix merely ends the same way), never the directory.
             if target.is_dir():
-                from apairo.core.naming import suffixed_frame_files
+                from apairo.core.naming import frame_stem_is_valid
 
-                fmt = find_format(entry.get("loader"))
-                for ext in (fmt.extensions if fmt else None) or {".npy"}:
-                    for name in suffixed_frame_files(target, str(suffix), ext=ext):
-                        (target / name).unlink()
+                tail = f"_{suffix}"
+                for f in target.iterdir():
+                    # <frame stem>_<suffix>: a frame stem holds no '_', so a
+                    # sibling variant (raw_intensity) is not this channel's.
+                    if (
+                        f.is_file()
+                        and f.stem.endswith(tail)
+                        and frame_stem_is_valid(f.stem[: -len(tail)])
+                    ):
+                        f.unlink()
         elif target.is_dir() and target != root_dir.resolve():
             shutil.rmtree(target)
     return entry

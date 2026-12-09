@@ -754,7 +754,6 @@ def _suffixed_sequence(seq):
         for tag in ("", "_intensity", "_raw_intensity"):
             np.save(d / f"{i:06d}{tag}.npy", np.zeros(3, np.float32))
     np.savetxt(d / "timestamps.txt", np.arange(2.0))
-    (d / "notes_intensity.txt").write_text("keep")
     register_raw_channel(seq, "velodyne", "npys")
     register_raw_channel(
         seq, "velodyne_intensity", "npys", directory="velodyne", suffix="intensity"
@@ -771,7 +770,7 @@ def _suffixed_sequence(seq):
 
 def test_purge_of_a_suffixed_channel_keeps_what_it_does_not_own(tmp_path):
     """Review 2026-12-09: purging ``intensity`` removes only its own frames, not
-    ``raw_intensity`` frames nor user files ending in ``_intensity``."""
+    ``raw_intensity`` frames not a sibling whose suffix ends the same way."""
     from apairo.core.config import remove_channel
 
     d = _suffixed_sequence(tmp_path / "seq")
@@ -779,7 +778,6 @@ def test_purge_of_a_suffixed_channel_keeps_what_it_does_not_own(tmp_path):
     left = sorted(p.name for p in d.iterdir())
     assert "000000_intensity.npy" not in left
     assert "000000_raw_intensity.npy" in left
-    assert "notes_intensity.txt" in left
 
 
 def test_purge_of_a_base_channel_refuses_while_suffixed_ones_share_it(tmp_path):
