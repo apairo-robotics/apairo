@@ -17,6 +17,42 @@ import numpy as np
 from apairo.core.config import KEY_UNITS, safe_config_name
 
 
+def _scaled(value: int, factor: float) -> float:
+    """*value* (an integer field) times *factor* seconds, rounded once.
+
+    For a sub-second unit (``ns``: 1e-9) the product of an integer above 2**53
+    rounds twice -- the integer to a float, then the multiplication -- and lands
+    an ulp away from ``value / 10**9``, which is what a clock written as
+    ``ns / 1e9`` holds; at tolerance 0 the two no longer pair. The exact integer
+    division rounds once."""
+    if 0 < factor < 1:
+        inverse = round(1 / factor)
+        if 1 / inverse == factor:
+            return value / inverse
+    return value * factor
+
+
+def _key_scale(spec: dict, label: str) -> list | None:
+    """The ``scale`` of a key spec, with ``units`` (sugar for it) compiled in."""
+    scale = spec.get("scale")
+    units = spec.get("units")
+    if units is None:
+        return scale
+    # `units` is self-documenting sugar for `scale`: each capture group is a
+    # time field (s / ms / us / ns) folded to seconds.
+    if scale is not None:
+        raise ValueError(
+            f"{label}: key has both 'units' and 'scale' -- 'units' is sugar "
+            f"for 'scale', give one."
+        )
+    try:
+        return [KEY_UNITS[u] for u in units]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            f"{label}: unknown key unit in {units!r}; known: {sorted(KEY_UNITS)}."
+        ) from exc
+
+
 def parse_filename_key(
     files: list,
     spec: dict,
@@ -29,7 +65,8 @@ def parse_filename_key(
     ``spec`` is the channel's ``key`` mapping, in one of two forms:
 
     - ``{file: <name>}`` -- read the keys from a named sidecar in *directory*
-      (one float per line, a differently-named ``timestamps.txt``);
+      (one number per line, a differently-named ``timestamps.txt``; seconds, or
+      with a one-entry ``units`` / ``scale`` the sidecar's own unit);
     - ``{name: <regex>}`` (+ optional ``scale`` / ``units``) -- parse the key from
       each filename stem. Capture groups combine as ``sum(int(g_i) * scale_i)``
       with a ``scale``/``units``, else ``float('.'.join(groups))`` (one group is an
@@ -49,7 +86,13 @@ def parse_filename_key(
             raise FileNotFoundError(
                 f"{label}: key file '{spec['file']}' not found in '{directory}'."
             )
-        return load_timestamps(path)
+        if spec.get("units") is None and spec.get("scale") is None:
+            return load_timestamps(path)
+        # A sidecar in another unit (nanosecond epochs): read its cells as a
+        # column key's, folded to seconds.
+        lines = path.read_text().splitlines()
+        tokens = [t for t in (ln.split("#")[0].strip() for ln in lines) if t]
+        return parse_column_key(tokens, spec, label=label)
 
     pattern = spec.get("name")
     if pattern is None:
@@ -57,22 +100,7 @@ def parse_filename_key(
             f"{label}: 'key' spec needs a 'name' regex or a 'file'; got {spec!r}."
         )
     regex = re.compile(pattern)
-    scale = spec.get("scale")
-    units = spec.get("units")
-    if units is not None:
-        # `units` is self-documenting sugar for `scale`: each capture group is a
-        # time field (s / ms / us / ns) folded to seconds.
-        if scale is not None:
-            raise ValueError(
-                f"{label}: key has both 'units' and 'scale' -- 'units' is sugar "
-                f"for 'scale', give one."
-            )
-        try:
-            scale = [KEY_UNITS[u] for u in units]
-        except (KeyError, TypeError) as exc:
-            raise ValueError(
-                f"{label}: unknown key unit in {units!r}; known: {sorted(KEY_UNITS)}."
-            ) from exc
+    scale = _key_scale(spec, label)
     if regex.groups == 0:
         raise ValueError(f"{label}: key regex {pattern!r} has no capture group.")
     if scale is not None and len(scale) != regex.groups:
@@ -101,7 +129,7 @@ def parse_filename_key(
                 out[i] = float(".".join(groups))
             else:
                 out[i] = sum(
-                    int(g) * float(s) for g, s in zip(groups, scale, strict=True)
+                    _scaled(int(g), float(s)) for g, s in zip(groups, scale, strict=True)
                 )
         except ValueError as exc:
             raise ValueError(
@@ -120,25 +148,12 @@ def parse_column_key(
     multiplied into seconds; an integer cell is converted exactly before the
     multiplication, so a nanosecond epoch does not round twice.
     """
-    scale = spec.get("scale")
-    units = spec.get("units")
-    if units is not None:
-        if scale is not None:
-            raise ValueError(
-                f"{label}: key has both 'units' and 'scale' -- 'units' is sugar "
-                f"for 'scale', give one."
-            )
-        try:
-            scale = [KEY_UNITS[u] for u in units]
-        except (KeyError, TypeError) as exc:
-            raise ValueError(
-                f"{label}: unknown key unit in {units!r}; known: {sorted(KEY_UNITS)}."
-            ) from exc
+    scale = _key_scale(spec, label)
     if scale is not None and len(scale) != 1:
         raise ValueError(
             f"{label}: a column key takes one 'units'/'scale' entry, got {len(scale)}."
         )
-    factor = float(scale[0]) if scale is not None else 1.0
+    factor = float(scale[0]) if scale is not None else None
     out = np.empty(len(tokens), dtype=float)
     for i, token in enumerate(tokens):
         try:
@@ -147,7 +162,10 @@ def parse_column_key(
             raise ValueError(
                 f"{label}: non-numeric key cell {token!r} in row {i}."
             ) from exc
-        out[i] = value * factor
+        if factor is None:
+            out[i] = value
+        else:
+            out[i] = _scaled(value, factor) if isinstance(value, int) else value * factor
     return out
 
 

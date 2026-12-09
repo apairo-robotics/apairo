@@ -312,10 +312,15 @@ def _verify_key_order(key: str, meta: dict, storage_dir: Path) -> list[str]:
                         f"'key.scale' or 'key.units' to combine more than two"
                     )
             if has_file:
-                if spec.get("scale") is not None:
-                    out.append(
-                        f"channel '{key}': 'key.scale' requires 'key.name', not 'key.file'"
-                    )
+                for field_ in ("scale", "units"):
+                    given = spec.get(field_)
+                    if given is not None and not (
+                        isinstance(given, list) and len(given) == 1
+                    ):
+                        out.append(
+                            f"channel '{key}': 'key.{field_}' with 'key.file' takes "
+                            f"one entry (the sidecar's unit), e.g. [ns]"
+                        )
                 if not (storage_dir / str(spec["file"])).is_file():
                     out.append(
                         f"channel '{key}': 'key.file' {spec['file']!r} not found in "
