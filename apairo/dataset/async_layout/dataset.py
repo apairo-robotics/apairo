@@ -662,8 +662,19 @@ class AsyncLayoutDataset(AbstractDataset):
             else:
                 # An `order` / `key` regex or a suffix picks the files; otherwise
                 # the format lists its own.
+                # The files a suffixed sub-channel of this directory reads are
+                # its own, not frames of the base channel.
+                variants = [
+                    d.suffix
+                    for k, d in getattr(self, "_declared", {}).items()
+                    if d.suffix and k != key and self._files.get(k) == directory
+                ]
                 files = channel_frame_files(
-                    fmt, directory, meta, label=f"Channel '{key}'"
+                    fmt,
+                    directory,
+                    meta,
+                    label=f"Channel '{key}'",
+                    variant_suffixes=variants,
                 )
             loaders[key] = fmt.open(Path(directory), meta, files)
         self.loaders: dict[str, AbstractLoader] = loaders
