@@ -68,3 +68,16 @@ def test_tar_image_writer_refuses_what_it_would_corrupt(tmp_path):
     with pytest.raises(TypeError, match="uint8 images.*got uint16"):
         TarImageWriter().write(depth, tmp_path / "images.tar")
     TarImageWriter().write(np.zeros((4, 4, 3), np.uint8), tmp_path / "images.tar")
+
+
+def test_tar_image_writer_mono_stack(tmp_path):
+    """Review 2026-12-09: a (N, H, W) stack of mono frames is N images (CORE-44)."""
+    import tarfile
+
+    from apairo.writer.tar_writer import TarImageWriter
+
+    for shape in [(5, 48, 64), (5, 4, 5), (5, 48, 64, 1)]:
+        out = tmp_path / f"{len(shape)}_{shape[2]}.tar"
+        TarImageWriter().write(np.zeros(shape, np.uint8), out)
+        with tarfile.open(out) as tf:
+            assert len(tf.getnames()) == 5

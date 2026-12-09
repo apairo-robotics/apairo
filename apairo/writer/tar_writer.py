@@ -33,7 +33,10 @@ class TarImageWriter:
 
         Args:
             data: ``uint8`` array of shape ``(H, W, C)``, ``(H, W)``, or
-                ``(N, H, W, C)`` / ``(N, H, W)``.
+                ``(N, H, W, C)`` / ``(N, H, W)``. A 3-D array
+                whose last axis is 1, 3 or 4 is read as one ``(H, W, C)``
+                image: pass a mono stack of width 1, 3 or 4 as
+                ``(N, H, W, 1)``.
             path: Destination tar file path (e.g. ``images.tar``).
         """
         try:
@@ -55,10 +58,15 @@ class TarImageWriter:
                 f"Convert the image yourself, or store values (depth, labels) "
                 f"in a lossless format (npys, img as PNG)."
             )
-        frames = data[None] if data.ndim in (2, 3) else data  # → (N, H, W[, C])
+        # (H, W) and (H, W, C) are one image; a 3-D array whose last axis is not
+        # a channel count (1, 3, 4) is a stack of mono frames (N, H, W).
+        single = data.ndim == 2 or (data.ndim == 3 and data.shape[-1] in (1, 3, 4))
+        frames = data[None] if single else data  # → (N, H, W[, C])
 
         with tarfile.open(str(path), "w") as tf:
             for i, frame in enumerate(frames):
+                if frame.ndim == 3 and frame.shape[-1] == 1:
+                    frame = frame[..., 0]  # PIL refuses (H, W, 1)
                 img = Image.fromarray(frame.astype(np.uint8))
                 buf = BytesIO()
                 if self._quality is not None:
