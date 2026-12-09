@@ -215,6 +215,12 @@ class Format:
             facts.span = (float(clock[0]), float(clock[-1]))
         return facts
 
+    def sample_issues(self, key: str, directory: Path, files: list[str]) -> list[str]:
+        """Issues ``check`` finds by looking at a sample of the channel's frame
+        *files* (names in *directory*) -- what a size or a header gives away
+        cheaply. Empty by default."""
+        return []
+
     def declare_hints(self, directory: Path, meta: dict) -> list[str]:
         """Extra lines ``apairo declare`` writes under the channel (indented
         four spaces, commented unless confident). The filename ``key`` hint of

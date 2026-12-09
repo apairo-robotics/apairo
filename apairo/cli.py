@@ -281,6 +281,22 @@ def _clock_coverage_issues(
     return issues
 
 
+def _sample_issues(seq_dir: Path, cfg: dict, cache: dict | None) -> list[str]:
+    """What each format's own look at a sample of the frames finds wrong."""
+    issues: list[str] = []
+    for ch, meta in sorted(cfg.items()):
+        fmt = find_format(meta.get("loader")) if isinstance(meta, dict) else None
+        cdir = seq_dir / str(meta.get("directory", ch)) if fmt else None
+        if fmt is None or cdir is None or not cdir.is_dir() or not fmt.per_frame:
+            continue
+        files = _frame_facts(cdir, meta, meta["loader"], cache)[1]
+        if files is None:
+            files = [f.name for f in fmt.data_files(cdir)]
+        if files:
+            issues += fmt.sample_issues(ch, cdir, files)
+    return issues
+
+
 def _channel_detail(
     seq_dir: Path, channel: str, meta: dict | None, cache: dict | None = None
 ) -> dict:
@@ -426,6 +442,7 @@ def _seq_info(seq_dir: Path, declare: Path | None = None) -> dict:
         loaded = _declared_over(seq_dir, _detected_channels(seq_dir, declare), declare)
     issues += verify_declaration(declaration_path(seq_dir), seq_dir)
     issues += _clock_coverage_issues(seq_dir, loaded, cache)
+    issues += _sample_issues(seq_dir, loaded, cache)
     issues += verify_views(seq_dir)
     return {
         "channels": channels,
