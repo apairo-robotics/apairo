@@ -41,9 +41,31 @@ class ConcatDataset(AbstractDataset):
         if not datasets:
             raise ValueError("datasets must be non-empty")
         self.datasets = datasets
+        self._check_sequence_ids()
         self._resolve_keys()
         self._lengths = np.array([len(ds) for ds in self.datasets], dtype=np.intp)
         self._cumulative = np.cumsum(self._lengths)
+
+    def _check_sequence_ids(self) -> None:
+        # Two datasets of different roots with a sequence of the same name;
+        # the same root twice is the same data, not an ambiguity.
+        seen: dict[str, tuple[int, object]] = {}
+        for i, ds in enumerate(self.datasets):
+            try:
+                names = set(ds.sequence_ids)  # type: ignore[attr-defined]
+            except AttributeError:
+                continue
+            root = getattr(ds, "root_dir", None)
+            for name in sorted(names & seen.keys()):
+                if root is not None and seen[name][1] == root:
+                    continue
+                raise ValueError(
+                    f"Datasets {seen[name][0]} and {i} both hold a sequence named "
+                    f"{name!r}: after concat() frame_sequence_ids and "
+                    f"filter_sequences() could not tell them apart. Rename the "
+                    f"sequence directories of one of them."
+                )
+            seen.update(dict.fromkeys(names, (i, root)))
 
     def _resolve_keys(self) -> None:
         keys = set(self.datasets[0].keys)
@@ -125,8 +147,8 @@ class ConcatDataset(AbstractDataset):
     def frame_sequence_ids(self) -> np.ndarray:
         """Sequence id per global frame, concatenated from the children.
 
-        Ids are forwarded verbatim -- two children exposing the same id stay
-        indistinguishable. Raises ``AttributeError`` when any child exposes
+        Ids are forwarded verbatim; roots with a common sequence name are
+        refused at construction. Raises ``AttributeError`` when any child exposes
         none, so the availability probe keeps working."""
         return np.concatenate([ds.frame_sequence_ids for ds in self.datasets])
 
