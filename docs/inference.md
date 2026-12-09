@@ -154,14 +154,18 @@ predictions = chain.on(source)
 
 The file is a JSON declaration, not a pickle: for each step, the import path
 of its class and the values that rebuild it. Loading imports those classes
-and sets those values. It never runs code stored in the file, and it only
-imports from apairo, its satellites, and the packages listed in `trusted=`:
-each name must be a class or a function defined in one of them, and each
-operation one of the dataset methods a chain records.
+and sets those values. It only imports from apairo, its satellites, and the
+packages listed in `trusted=`: each name must be a public class or a
+function defined at module level in one of them (no method, and no
+`_private` name outside the step libraries `apairo_transform` and
+`apairo_preprocess`), and each operation one of the dataset methods a chain records. The
+file never builds a dataset or a view: the data comes from `.on(source)`.
+The package versions it records are read from the installed metadata;
+loading never imports a name the file lists.
 
-A chain file still decides which trusted classes are built, and with which
-arguments. Load a chain as you would load a configuration file: from a
-source you know.
+A chain file still decides which trusted classes are built, with which
+arguments, and the steps it declares run on your data. Load a chain as you
+would run a script: from a source you trust.
 
 A step must be declarable:
 

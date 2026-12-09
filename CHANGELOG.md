@@ -7,6 +7,26 @@ All notable changes to apairo are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **`load_chain()` no longer runs what a chain file assembles.** A crafted
+  file built a dataset whose first frame, read at load time, chained private
+  helpers of apairo into writing a Python file and running it, with no
+  `trusted=`. A chain file may now name neither a dataset or a view (its
+  data comes from `.on(source)`), nor a private name of apairo itself, nor a
+  method (`ChannelWriter.add`, which wrote over existing data during `.on()`).
+  The step libraries' private functions (`RangeFilter`'s norm) stay allowed.
+- **`load_chain()` never imports the packages a file lists.** The versions
+  under `"packages"` were checked by importing each name, so a file could
+  import any module on `sys.path`. Versions are now read from the installed
+  metadata, without importing.
+- **A saved chain records the satellites' versions.** `apairo_transform`,
+  `apairo_preprocess` and `apairo_visu` define no `__version__`, so a chain
+  recorded an empty version for them and never warned when they changed.
+- **`apairo[preprocess]` installs apairo-preprocess 0.4.** The extra still
+  pointed at 0.2, the release before the correctness audit of the
+  preprocessors.
+
 ## [0.11.0] - 2026-11-11
 
 ### Added

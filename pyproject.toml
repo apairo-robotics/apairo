@@ -63,7 +63,7 @@ reassemble = ["h5py>=3.8", "av>=12"]  # REASSEMBLE: HDF5 files, MP4 cameras insi
 # Open3D backends stay extras of apairo-visu itself.
 ros = ["apairo-ros>=0.1,<0.2"]
 transform = ["apairo-transform>=0.3,<0.4"]
-preprocess = ["apairo-preprocess>=0.2,<0.3"]
+preprocess = ["apairo-preprocess>=0.4,<0.5"]
 visu = ["apairo-visu[studio]>=0.1,<0.2"]
 # Bounded deliberately, so the lint/type/zarr verdict never turns on an
 # install date.  zarr stays a range because it drops old Pythons faster than
