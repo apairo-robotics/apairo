@@ -7,6 +7,68 @@ All notable changes to apairo are documented here. The format is based on
 
 ## [Unreleased]
 
+### From running apairo on eleven public datasets (2026-12-09)
+
+Each comes with a test built from the case that hit it.
+
+- `apairo check` no longer reports a `sources` / `timestamps_from` entry that
+  names a channel declared through `--declare` or an alias, nor a `key: {file:
+  timestamps.txt}` as overriding the timestamps file. `verify_config` takes an
+  optional `declared` list of such names.
+- `apairo declare` no longer writes an active epoch `key` for zero-padded or
+  consecutive counter stems (`0000000000.bin`...); it leaves a commented
+  'index' hint.
+- `apairo declare` finds the clock column of a `rostopic echo -p` CSV
+  (`%time`, dotted ROS field names) and writes an active `key`.
+- `apairo status` and `apairo check` report a channel that loading refuses
+  (unreadable table, invalid hdf5 path or clock) also before `apairo init`,
+  without writing `.apairo`.
+- `apairo init` on a read-only tree prints one line saying it cannot write,
+  instead of a traceback.
+- `apairo init` run again with nothing new to register exits 0 with 'already
+  up to date' (the Python API still raises `ValueError`, now its subclass
+  `NoNewChannels`).
+- `apairo status` lists a channel renamed by an alias once, not also as
+  untracked.
+- `apairo check` reports a channel of a root-level declaration that no
+  sequence holds.
+- A format plugin that fails to import now raises a warning naming it and its
+  error, and asking for its loader raises a `KeyError` saying the plugin
+  failed to load. `apairo declare` reports on stderr a format whose
+  `declare_hints` raised.
+- Raw datasets: a folder whose declaration names directories right under it
+  (`lidar/data`) opens as one sequence; when a folder read as a root fails to
+  open its sequences, the error says it was taken for a root and how to
+  declare it as a sequence.
+- A `timestamps.txt` holding date-time text now fails with an error naming the
+  file, the line and the expected form (one number per line, in seconds),
+  instead of numpy's raw message.
+- `apairo check` samples the frames of a `bin` channel and reports one whose
+  size is not a whole number of 4-float32 points (new `Format.sample_issues`
+  hook, empty by default), instead of passing a wider layout silently.
+- A plugin format with `one_channel_per_file` no longer claims, as channels,
+  the frame files that a frame format already reads in the same directory.
+- A declaration with no `channels` key (a bare `version: 1`) is read as
+  declaring nothing instead of being refused.
+- Fixed: channels_needed() no longer counts the output of a window reducer as
+  a channel the source must provide, so on() replays such chains.
+- Added: synchronize() warns, naming the channel and the count, when a channel
+  left out of method= drops 10% or more of the reference frames.
+- Added: synchronize() warns when a channel has repeated timestamps and the
+  docs state which event previous, nearest and next take among events sharing
+  a stamp.
+- Added: loading a key column in integer nanoseconds warns when distinct
+  instants become equal or out of order in float64 seconds.
+- Docs: concepts.md states that a synchronized view keeps its clock in
+  reference_timestamps.
+- Changed: concat() refuses datasets from different roots that share a
+  sequence name; a root now lists its sequences in natural order (demo_2
+  before demo_10).
+- Faster row reads in the HDF5 and zarr loaders: the HDF5 loader looks the
+  dataset up once per open handle instead of on every row, and the zarr loader
+  keeps a window of rows (up to 8 MiB) so a sequential pass decodes each chunk
+  once instead of once per row.
+
 ### Fixed
 
 - **`load_chain()` no longer runs what a chain file assembles.** A crafted
