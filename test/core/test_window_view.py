@@ -194,3 +194,24 @@ def test_out_of_range_access():
     view = ds.window(size=2, stride=1, reduce=members_reducer)
     with pytest.raises(IndexError):
         view[len(view)]
+
+
+def test_window_does_not_cross_concat_seam():
+    """Concatenated recordings sharing a sequence id (or none) are not one
+    sequence: a window stops at the seam, also after repeat() (Review 2026-12-09)."""
+    from apairo.dataset.concat import ConcatDataset
+
+    FakeDataset._keys = ["idx"]
+    a = FakeDataset(3, seq_ids=["run"] * 3)
+    b = FakeDataset(3, seq_ids=["run"] * 3)
+    view = ConcatDataset([a, b]).window(3, reduce=members_reducer)
+    assert view[3].data["members"] == [0]
+    assert view[4].data["members"] == [0, 1]
+
+    no_ids = FakeDataset(3)
+    view = ConcatDataset([no_ids, FakeDataset(3)]).window(3, reduce=members_reducer)
+    assert view[3].data["members"] == [0]
+
+    view = no_ids.repeat(2).window(3, reduce=members_reducer)
+    assert view[3].data["members"] == [0]
+    assert view[2].data["members"] == [0, 1, 2]

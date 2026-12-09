@@ -50,7 +50,9 @@ class CachedDataset(AbstractDataset):
         from apairo.core.chain import _pipelines_behind
 
         self._upstream_pipelines = _pipelines_behind(parent)
-        self._keys = list(self._cache[0].data.keys()) if self._cache else []
+        # the parent's channels, not the first sample's: an asynchronous sample
+        # holds one channel, and a concat projects on these keys
+        self._keys = list(parent.keys)
         self._synchronous = parent.is_synchronous
         # Snapshot the parent's provenance + clock (like is_synchronous). Without
         # this a cached dataset loses its sequence boundaries, so window(),

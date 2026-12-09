@@ -480,3 +480,12 @@ def test_a_tolerance_is_a_duration(camera_lidar_poses, bad):
         _sync(camera_lidar_poses, {"lidar": bad})
     with pytest.raises((TypeError, ValueError), match="tolerance"):
         _sync(camera_lidar_poses, bad)
+
+
+@pytest.mark.parametrize("method", ["previous", "nearest", "next"])
+def test_repeated_reference_stamps_pair_row_for_row(tmp_path, method):
+    """Frames sharing a stamp in the reference channel are each served once, in
+    order, not one twice and another skipped (Review 2026-12-09)."""
+    ds = _make_async_dataset(tmp_path, [0.0, 0.1, 0.1, 0.2], np.arange(30) * 0.01)
+    view = ds.synchronize(reference="lidar", method=method)
+    assert view.frame_indices["lidar"].tolist() == [0, 1, 2, 3]
