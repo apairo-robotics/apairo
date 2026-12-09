@@ -339,3 +339,15 @@ def test_a_sequence_without_poses_refuses_when_poses_are_requested(tmp_path):
     root = _poses_tree(tmp_path, ["00000", "00001"], n=3, poses={"00000"})
     with pytest.raises(ValueError, match="00001"):
         Rellis3DDataset(root, keys=["lidar", "poses"])
+
+
+def test_a_misplaced_root_says_where_the_root_is(tmp_path):
+    """Real RELLIS, 2026-12-09: pointing the profile at Rellis-3D/ or at a
+    sequence raised a KeysEmptyError without a message."""
+    from apairo.core.utils.exceptions import KeysEmptyError
+
+    seq = tmp_path / "Rellis-3D" / "00000" / "os1_cloud_node_kitti_bin"
+    seq.mkdir(parents=True)
+    np.zeros((4, 4), dtype=np.float32).tofile(seq / "000000.bin")
+    with pytest.raises(KeysEmptyError, match="holds Rellis-3D/"):
+        Rellis3DDataset(tmp_path / "Rellis-3D")

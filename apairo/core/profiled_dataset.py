@@ -739,6 +739,17 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                 and self._is_present(self._root, k)
             ]
             keys = [self._alias_of.get(k, k) for k in defaults]
+            if not keys:
+                from apairo.core.utils.exceptions import KeysEmptyError
+
+                fixed = "/".join(_fixed_layer_parts(self._layers))
+                where = f"{self._root}/{fixed}" if fixed else str(self._root)
+                raise KeysEmptyError(
+                    f"No channel of {type(self).__name__} was found under "
+                    f"{where}. The root is the folder that holds "
+                    f"{fixed + '/' if fixed else 'the sequences'}; "
+                    f"a sequence or a sub-folder is not a root."
+                )
 
         # Normalize each requested key (alias *or* real name) to its real
         # channel name, and remember the public name it is exposed under so the
