@@ -68,3 +68,20 @@ def test_default_still_raises_on_existing(seq):
     TartanKittiDataset.run_preprocess(_Scale(2), seq)
     with pytest.raises(FileExistsError):
         TartanKittiDataset.run_preprocess(_Scale(2), seq)  # no reuse, no overwrite
+
+
+class _Private(_Scale):
+    """Its parameter is private, and get_config() is how it is rebuilt."""
+
+    def __init__(self, factor: float) -> None:
+        self._factor = factor
+
+    def get_config(self) -> dict:
+        return {"factor": self._factor}
+
+
+def test_recipe_uses_get_config_when_there_is_one():
+    """Review 2026-12-09: a private parameter did not enter the recipe, so
+    reuse=True kept an output computed with another value."""
+    assert _recipe_key(_Private(2)) != _recipe_key(_Private(3))
+    assert _recipe_key(_Private(2)) == _recipe_key(_Private(2))

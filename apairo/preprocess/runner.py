@@ -261,13 +261,30 @@ def _outputs_to_numpy(preprocessor, result) -> dict[str, np.ndarray]:
     return {k: _to_numpy(v) for k, v in as_output_dict(preprocessor, result).items()}
 
 
+def _jsonable(value: Any) -> Any:
+    # An array from get_config() is hashed whole: its str() elides the middle.
+    return value.tolist() if isinstance(value, np.ndarray) else str(value)
+
+
 def _recipe_key(preprocessor, output_format: str | None = None) -> str:
     """A content hash of the preprocessor's *declared* configuration -- the
     identity of what it produces. Only explicit, serializable attributes go in
     (class name, declared I/O, and scalar constructor params -- never code, never
     array-valued attributes), so an identical recipe hits and a declared-param
-    change mints a fresh one."""
+    change mints a fresh one. A preprocessor with a ``get_config()`` -- what
+    rebuilds it, private parameters included -- is hashed by that instead of
+    its public attributes."""
     scalar = (int, float, str, bool, type(None))
+    get_config = getattr(preprocessor, "get_config", None)
+    params = (
+        get_config()
+        if callable(get_config)
+        else {
+            k: v
+            for k, v in sorted(vars(preprocessor).items())
+            if not k.startswith("_") and isinstance(v, scalar)
+        }
+    )
     spec = {
         "class": type(preprocessor).__qualname__,
         "input_keys": list(preprocessor.input_keys),
@@ -277,13 +294,9 @@ def _recipe_key(preprocessor, output_format: str | None = None) -> str:
         "output_loader": output_format or getattr(preprocessor, "output_loader", None),
         "timestamps_from": preprocessor.timestamps_from,
         "sources": list(preprocessor.sources or []),
-        "params": {
-            k: v
-            for k, v in sorted(vars(preprocessor).items())
-            if not k.startswith("_") and isinstance(v, scalar)
-        },
+        "params": params,
     }
-    blob = json.dumps(spec, sort_keys=True, default=str)
+    blob = json.dumps(spec, sort_keys=True, default=_jsonable)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
@@ -418,8 +431,9 @@ def run(
         reuse: Recipe-addressed idempotency. When ``True``, an output already on
             disk whose registered recipe matches this preprocessor's declared
             config is left untouched (the run is a no-op); a *changed* recipe is
-            regenerated. The recipe hashes only declared attributes (never code),
-            so it catches a scalar-parameter change but not an edit to
+            regenerated. The recipe hashes only declared attributes (never code)
+            -- the public scalar ones, or ``get_config()`` when the preprocessor
+            has one -- so it catches a parameter change but not an edit to
             ``__call__`` or an array-valued attribute -- use ``overwrite=True``
             after changing the body.
         output_format: The format to write the output in, overriding the
