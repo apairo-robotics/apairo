@@ -133,7 +133,7 @@ def test_time_offsets(async_ds):
 def test_chaining_filter_transform_cache(async_ds):
     view = (
         async_ds.synchronize()
-        .transform("lidar", lambda x: x * 10)
+        .transform("lidar", lambda x: x * 10, in_place=False)
         .filter(lambda s: s.data["lidar"][0] >= 10)
     )
     assert isinstance(view, FilteredView)

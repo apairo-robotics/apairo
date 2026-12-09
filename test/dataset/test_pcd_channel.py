@@ -91,7 +91,7 @@ def test_a_frame_missing_a_declared_field_names_both_sets(tmp_path):
 
 def test_transforms_apply_to_a_pcd_channel(seq):
     ds = RawDataset(seq, keys=["ouster_points"]).transform(
-        "ouster_points", lambda a: a[:, :3]
+        "ouster_points", lambda a: a[:, :3], in_place=False
     )
     assert ds[0].data["ouster_points"].shape == (2, 3)
 

@@ -167,7 +167,9 @@ def test_window_then_filter_chains():
 def test_downstream_transform_applies():
     ds = FakeDataset(3, ["a"] * 3)
     view = ds.window(size=2, stride=1, reduce=members_reducer)
-    view = view.transform(lambda s: Sample(data={"count": len(s.data["members"])}))
+    view = view.transform(
+        lambda s: Sample(data={"count": len(s.data["members"])}), in_place=False
+    )
     assert [s.data["count"] for s in view] == [1, 2, 2]
 
 

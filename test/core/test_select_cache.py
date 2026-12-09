@@ -44,7 +44,7 @@ def test_select_len(ds):
 
 
 def test_select_inherits_parent_transforms(ds):
-    ds.transform("ground_height", lambda x: x * 99)
+    ds = ds.transform("ground_height", lambda x: x * 99, in_place=False)
     view = ds.select(["ground_height"])
     np.testing.assert_array_equal(view[0].data["ground_height"], [0.0 * 99])
     np.testing.assert_array_equal(view[1].data["ground_height"], [10.0 * 99])
@@ -57,7 +57,7 @@ def test_select_missing_key_raises(ds):
 
 
 def test_select_chaining(ds):
-    view = ds.select(["lidar"]).transform("lidar", lambda x: x * 0)
+    view = ds.select(["lidar"]).transform("lidar", lambda x: x * 0, in_place=False)
     np.testing.assert_array_equal(view[0].data["lidar"], np.zeros((3, 3)))
 
 
@@ -89,7 +89,7 @@ def test_cache_no_mutation(ds):
 
 
 def test_cache_after_select(ds):
-    ds.transform("ground_height", lambda x: x * 2)
+    ds = ds.transform("ground_height", lambda x: x * 2, in_place=False)
     cached = ds.select(["ground_height"]).cache()
     assert set(cached[0].data.keys()) == {"ground_height"}
     np.testing.assert_array_equal(cached[1].data["ground_height"], [20.0])
@@ -107,7 +107,7 @@ def test_cache_then_join(ds):
 
 def test_cache_supports_transform(ds):
     cached = ds.select(["lidar"]).cache()
-    cached.transform("lidar", lambda x: x * 5)
+    cached = cached.transform("lidar", lambda x: x * 5, in_place=False)
     np.testing.assert_array_equal(cached[1].data["lidar"], np.full((3, 3), 5.0))
 
 

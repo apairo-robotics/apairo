@@ -105,7 +105,7 @@ def test_three_datasets(ds_a, ds_b, ds_c):
 def test_parent_transforms_applied():
     a = _DS(3, ["lidar"], value_fn=lambda k, i: np.ones(3))
     b = _DS(3, ["trav_gt"])
-    a.transform("lidar", lambda x: x * 5)
+    a = a.transform("lidar", lambda x: x * 5, in_place=False)
     z = ZipDataset(a, b)
     np.testing.assert_array_equal(z[0].data["lidar"], np.full(3, 5.0))
 
@@ -120,7 +120,7 @@ def test_join_sugar(ds_a, ds_b):
 
 
 def test_join_then_transform(ds_a, ds_b):
-    z = ds_a.join(ds_b).transform("lidar", lambda x: x * 0)
+    z = ds_a.join(ds_b).transform("lidar", lambda x: x * 0, in_place=False)
     np.testing.assert_array_equal(z[0].data["lidar"], np.zeros(3))
 
 
