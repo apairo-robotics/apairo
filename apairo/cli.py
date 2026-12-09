@@ -191,19 +191,58 @@ def _keyed_clock(channel_dir: Path, meta: dict, files: list[str] | None):
         return None
 
 
+def _key_file_issues(
+    ch: str, cdir: Path, meta: dict, key: dict, cache: dict | None
+) -> list[str]:
+    """What loading refuses in a ``key: {file: ...}`` clock: a sidecar that
+    cannot be read, holds a value that is not finite, goes back, or does not
+    give one value per frame."""
+    from apairo.core.keys import parse_filename_key
+
+    try:
+        clock = parse_filename_key([], key, directory=cdir)
+    except Exception as exc:
+        return [f"channel '{ch}': key file '{key['file']}': {exc}; loading refuses it"]
+    where = f"key file '{key['file']}'"
+    if not np.all(np.isfinite(clock)):
+        return [
+            f"channel '{ch}': {where} holds a timestamp that is not a finite "
+            f"number; loading refuses it"
+        ]
+    if clock.size > 1 and np.any(np.diff(clock) < 0):
+        row = int(np.flatnonzero(np.diff(clock) < 0)[0]) + 1
+        return [
+            f"channel '{ch}': {where} is not ascending (frame {row} is at "
+            f"{clock[row]}, after {clock[row - 1]}); loading refuses it"
+        ]
+    n_frames = _frame_facts(cdir, meta, meta.get("loader"), cache)[0].frames
+    if n_frames is not None and n_frames != len(clock):
+        return [
+            f"channel '{ch}': {n_frames} frame(s) but {len(clock)} value(s) in "
+            f"{where} -- every frame needs exactly one; loading refuses this channel"
+        ]
+    return []
+
+
 def _clock_coverage_issues(
     seq_dir: Path, cfg: dict, cache: dict | None = None
 ) -> list[str]:
     """A channel with no clock at all, or whose clock -- its own
     ``timestamps.txt``, or the one it borrows with ``timestamps_from`` -- does not
     hold one timestamp per frame. Loading refuses both; ``check`` says so before
-    anyone tries. A declarative ``key`` is left to loading, which parses it."""
+    anyone tries. A ``key: {file: ...}`` clock is read as loading reads it; a
+    ``key: {name: ...}`` one is parsed by loading, which sorts it."""
     alias_to_real = {m.get("alias"): k for k, m in cfg.items() if isinstance(m, dict)}
     issues: list[str] = []
     for ch, meta in sorted(cfg.items()):
-        if not isinstance(meta, dict) or meta.get("key"):
+        if not isinstance(meta, dict):
             continue
         cdir = seq_dir / str(meta.get("directory", ch))
+        key = meta.get("key")
+        if key:
+            if isinstance(key, dict) and "file" in key and cdir.is_dir():
+                issues += _key_file_issues(ch, cdir, meta, key, cache)
+            continue
         if not cdir.is_dir():
             continue
         problem = _timestamps_problem(cdir)
