@@ -355,6 +355,11 @@ class AsyncLayoutDataset(AbstractDataset):
             )
             if resolved.is_dir():
                 self._files[self._public(real)] = str(resolved)
+            else:
+                # A declared directory that is not there is a missing channel,
+                # not licence to read the same-name directory: that holds other
+                # data (lidar/ for a mistyped lidar_deskewed).
+                self._files.pop(self._public(real), None)
 
         # Sub-channels that share another channel's directory instead of owning
         # one: a suffixed per-frame variant (*_intensity.npy), or a colocated
@@ -662,8 +667,19 @@ class AsyncLayoutDataset(AbstractDataset):
             else:
                 # An `order` / `key` regex or a suffix picks the files; otherwise
                 # the format lists its own.
+                # The files a suffixed sub-channel of this directory reads are
+                # its own, not frames of the base channel.
+                variants = [
+                    d.suffix
+                    for k, d in getattr(self, "_declared", {}).items()
+                    if d.suffix and k != key and self._files.get(k) == directory
+                ]
                 files = channel_frame_files(
-                    fmt, directory, meta, label=f"Channel '{key}'"
+                    fmt,
+                    directory,
+                    meta,
+                    label=f"Channel '{key}'",
+                    variant_suffixes=variants,
                 )
             loaders[key] = fmt.open(Path(directory), meta, files)
         self.loaders: dict[str, AbstractLoader] = loaders

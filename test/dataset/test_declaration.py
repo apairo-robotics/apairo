@@ -445,3 +445,20 @@ def test_instance_run_preprocess_explicit_kwargs_win(tmp_path):
     blank = _declare(tmp_path / "blank.yaml", {})
     with pytest.raises(ValueError, match="clock"):
         ds.run_preprocess(_doubler(), declare=blank)
+
+
+def test_declared_directory_that_is_missing_does_not_read_the_homonym(tmp_path):
+    """Review 2026-12-09: `directory:` naming no folder leaves the channel
+    missing instead of reading the folder that bears the channel's name."""
+    for name, value in (("lidar", 1.0), ("lidar_deskewed", 2.0)):
+        d = tmp_path / name
+        d.mkdir()
+        for i in range(2):
+            np.save(d / f"{i:06d}.npy", np.full((2, 3), value, np.float32))
+        np.savetxt(d / "timestamps.txt", np.arange(2.0))
+    decl = "version: 1\nchannels:\n  lidar:\n    directory: {}\n"
+    (tmp_path / "apairo.yaml").write_text(decl.format("lidar_deskewed"))
+    assert float(RawDataset(tmp_path, keys=["lidar"])[0].data["lidar"][0, 0]) == 2.0
+    (tmp_path / "apairo.yaml").write_text(decl.format("lidar_deskwed"))
+    with pytest.raises(KeyError):
+        RawDataset(tmp_path, keys=["lidar"])

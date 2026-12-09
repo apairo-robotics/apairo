@@ -312,10 +312,15 @@ def _verify_key_order(key: str, meta: dict, storage_dir: Path) -> list[str]:
                         f"'key.scale' or 'key.units' to combine more than two"
                     )
             if has_file:
-                if spec.get("scale") is not None:
-                    out.append(
-                        f"channel '{key}': 'key.scale' requires 'key.name', not 'key.file'"
-                    )
+                for field_ in ("scale", "units"):
+                    given = spec.get(field_)
+                    if given is not None and not (
+                        isinstance(given, list) and len(given) == 1
+                    ):
+                        out.append(
+                            f"channel '{key}': 'key.{field_}' with 'key.file' takes "
+                            f"one entry (the sidecar's unit), e.g. [ns]"
+                        )
                 if not (storage_dir / str(spec["file"])).is_file():
                     out.append(
                         f"channel '{key}': 'key.file' {spec['file']!r} not found in "
@@ -1172,6 +1177,14 @@ def read_calibration(root_dir: str | Path) -> Calibration:
             continue
         matrix = entry["matrix"] if isinstance(entry, dict) else entry
         if _is_4x4(matrix):
+            # The entry's own parent/child fields name the edge; the key only
+            # does for a bare matrix or an entry without them.
+            if (
+                isinstance(entry, dict)
+                and isinstance(entry.get("parent"), str)
+                and isinstance(entry.get("child"), str)
+            ):
+                key = f"{entry['parent']}_to_{entry['child']}"
             out[str(key)] = np.asarray(matrix, dtype=np.float64)
     cameras = data.get("cameras")
     for name, entry in (cameras if isinstance(cameras, dict) else {}).items():
@@ -1601,12 +1614,26 @@ def verify_calibration(root_dir: str | Path) -> list[str]:
         if not isinstance(entry, dict):
             if not _is_4x4(entry):
                 issues.append(f"transform '{name}': not a 4x4 matrix")
+            elif "_to_" not in str(name):
+                issues.append(
+                    f"transform '{name}': a bare matrix is named "
+                    f"'<parent>_to_<child>' (T_parent_from_child) -- rename it or "
+                    f"write it with 'parent'/'child' fields."
+                )
             continue
         for required in ("parent", "child", "matrix"):
             if required not in entry:
                 issues.append(f"transform '{name}': missing '{required}'")
         if "matrix" in entry and not _is_4x4(entry["matrix"]):
             issues.append(f"transform '{name}': 'matrix' is not 4x4")
+        if isinstance(entry.get("parent"), str) and isinstance(entry.get("child"), str):
+            edge = f"{entry['parent']}_to_{entry['child']}"
+            if name != edge:
+                issues.append(
+                    f"transform '{name}': named differently from its fields "
+                    f"(parent '{entry['parent']}', child '{entry['child']}'); the "
+                    f"fields are read, as '{edge}' -- rename the entry to '{edge}'."
+                )
         issues += _unknown(entry, _CALIBRATION_TRANSFORM_FIELDS, f"transform '{name}'")
 
     cameras = data.get("cameras") or {}

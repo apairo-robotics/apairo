@@ -154,6 +154,13 @@ line, in frame order. This generalizes `timestamps.txt` to any filename:
 imu: {loader: npy, key: {file: stamps.txt}}
 ```
 
+The sidecar is in seconds unless you say otherwise: a file of integer nanosecond
+epochs takes `units: [ns]` (or a one-entry `scale`), as a column key does.
+
+```yaml
+imu: {loader: npy, key: {file: stamps_ns.txt, units: [ns]}}
+```
+
 ### `key: {column: <index or name>}` — read the key from a table column
 
 A `csv` channel is one delimited text table, one row per frame — the shape of
