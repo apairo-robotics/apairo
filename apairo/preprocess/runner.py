@@ -472,7 +472,8 @@ def run(
 
     Raises:
         FileExistsError: If output already exists and neither ``overwrite`` nor
-            ``reuse`` is set.
+            ``reuse`` is set, or whatever the flags when the run covers a split
+            listing frames within sequences: run on the whole root instead.
         TypeError: If ``preprocessor`` is neither ``FramePreprocessor`` nor
             ``SequencePreprocessor``.
         ValueError: If a multi-input preprocessor's inputs are on different
@@ -487,13 +488,14 @@ def run(
         )
     requested = output_format or getattr(preprocessor, "output_loader", None)
     dataset = dataset_cls(root_dir, keys=preprocessor.input_keys, **dataset_kwargs)
+    # A split listing frames within sequences selects some of each one's frames.
+    frame_split = getattr(dataset, "_frame_filter", None) is not None
     outputs = _OutputFormats(
         preprocessor,
         requested,
         _input_format(dataset, preprocessor),
-        # A split listing frames within sequences selects some of each one's
-        # frames: a stacked array, row i being frame i, could not hold them.
-        stacked_ok=getattr(dataset, "_frame_filter", None) is None,
+        # A stacked array, row i being frame i, could not hold them.
+        stacked_ok=not frame_split,
     )
     dataset = _group_same_clock(dataset, preprocessor)
     n = len(dataset)
@@ -541,6 +543,20 @@ def run(
     def registered(key: str, registry: Path) -> dict | None:
         entry = registries[registry].get(key)
         return entry if isinstance(entry, dict) else None
+
+    # A split listing frames covers part of each sequence, but an output is a
+    # whole channel directory: reuse would skip the frames of this split, and
+    # overwrite would delete those of the others.
+    if frame_split:
+        for directory, _, key in targets:
+            if holds_data(directory):
+                raise FileExistsError(
+                    f"Output '{key}' already holds data ({directory}), and this "
+                    f"run covers only the frames of a split: reusing it would "
+                    f"skip them, replacing it would delete the other splits' "
+                    f"frames. Run on the whole root (without split=), or delete "
+                    f"the channel first."
+                )
 
     # reuse: an output already on disk under an identical recipe is a no-op; a
     # changed recipe regenerates (the old output is stale). Without reuse, any
