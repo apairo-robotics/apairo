@@ -473,7 +473,6 @@ def _build_profiled_status(path: Path, cls) -> dict:
     runs its generic per-directory census on those resolved paths.  Neither side
     re-derives the other's job (mapping vs counting)."""
     inv = cls.inventory(path)
-    prefix = Path(*inv["layout"]["fixed"]) if inv["layout"]["fixed"] else Path()
     sequences = inv["sequences"]
     raw_channels = inv["raw"]["channels"]
 
@@ -481,16 +480,18 @@ def _build_profiled_status(path: Path, cls) -> dict:
     preprocess = {k: v.get("loader", "?") for k, v in inv["preprocess"].items()}
 
     # Census (frames) over the resolved per-sequence directories.
-    def _chan_dir(seq: str, subdir: str) -> Path:
-        return path / prefix / seq / subdir
+    def _count(seq: str, subdir: str) -> int:
+        return sum(
+            _count_files(d) for d in cls.sequence_channel_dirs(path, seq, subdir)
+        )
 
     events = 0
     for seq in sequences:
         for c in raw_channels.values():
             if c["present"] and not c["sequence_file"]:
-                events += _count_files(_chan_dir(seq, c["dir"]))
+                events += _count(seq, c["dir"])
         for key in inv["preprocess"]:
-            events += _count_files(_chan_dir(seq, key))
+            events += _count(seq, key)
 
     issues = [
         f"raw channel '{k}' declared in {cls.__name__} profile but not found on disk"
@@ -523,8 +524,10 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
     inv = cls.inventory(path)
     if seq_id not in inv["sequences"]:
         return None
-    prefix = Path(*inv["layout"]["fixed"]) if inv["layout"]["fixed"] else Path()
-    seq_base = path / prefix / seq_id
+
+    def _chan_dir(subdir: str) -> Path:
+        found = cls.sequence_channel_dirs(path, seq_id, subdir)
+        return found[0] if found else path / seq_id / subdir
 
     channels: dict = {}
     present = [k for k, c in inv["raw"]["channels"].items() if c["present"]]
@@ -542,7 +545,7 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
         if loader is None:
             if not c["sequence_file"]:
                 channels[key] = _channel_detail_dir(
-                    seq_base / c["dir"], {"loader": c["loader"], "kind": "raw"}
+                    _chan_dir(c["dir"]), {"loader": c["loader"], "kind": "raw"}
                 )
             continue
         first = np.asarray(loader[0]) if len(loader) else None
@@ -560,7 +563,7 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
         }
     for key, meta in inv["preprocess"].items():
         channels[key] = _channel_detail_dir(
-            seq_base / key, {**meta, "kind": "preprocess"}
+            _chan_dir(key), {**meta, "kind": "preprocess"}
         )
 
     starts = [c["span"][0] for c in channels.values() if c["span"]]

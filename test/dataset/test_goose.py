@@ -237,3 +237,34 @@ def test_an_unknown_split_names_the_declared_ones(tmp_path):
         ValueError, match=r"Split 'bogus' not declared.*\['train', 'val', 'test'\]"
     ):
         Goose3DDataset(tmp_path, keys=["lidar"], split="bogus")
+
+
+def test_inventory_and_status_list_the_scenes_of_a_modality_first_layout(
+    tmp_path, capsys
+):
+    """Review 2026-12-09: the sequences GOOSE reports are its scenes, not its
+    modality folders, and ``apairo status`` counts their frames."""
+    import json
+    import shutil
+
+    from apairo.cli import main as cli_main
+
+    def main(argv):
+        with pytest.raises(SystemExit) as exc:
+            cli_main(argv)
+        return exc.value.code
+
+    root = tmp_path / "goose"
+    shutil.copytree(Path(__file__).parent.parent / "assets" / "mini_goose", root)
+    scenes = sorted(
+        set(map(str, Goose3DDataset(root, keys=["lidar"]).frame_sequence_ids))
+    )
+    assert Goose3DDataset.inventory(root)["sequences"] == scenes
+    assert main(["init", str(root), "--as", "Goose3DDataset"]) == 0
+    capsys.readouterr()
+    assert main(["status", str(root), "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["sequences"] == scenes
+    assert status["events"] == 2 * len(Goose3DDataset(root, keys=["lidar"]))
+    assert main(["status", str(root), "-s", scenes[0], "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["channels"]["lidar"]["frames"] == 3

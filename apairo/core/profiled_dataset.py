@@ -1320,21 +1320,81 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             return 0
         return len(next(iter(self._loaders.values())))
 
+    def _layer_dirs(
+        self, end: int, *, modality: str | None = None, sequence: str | None = None
+    ) -> list[Path]:
+        """Directories reached by walking ``layers[:end]`` from the root.
+
+        A ``fixed`` layer is its literal name; a ``modality`` or ``sequence``
+        layer is the one given, else every sub-directory; a ``split`` layer is
+        each of its declared names that exists, else every sub-directory (a split
+        level a tree does not have is skipped).
+        Structural only -- no file discovery."""
+        paths = [self._root]
+        for layer in self._layers[:end]:
+            nxt: list[Path] = []
+            for p in paths:
+                if not p.is_dir():
+                    continue
+                if layer.type == "fixed":
+                    nxt.append(p / str(layer.value))
+                    continue
+                given = (
+                    modality
+                    if layer.type == "modality"
+                    else sequence
+                    if layer.type == "sequence"
+                    else None
+                )
+                if given is not None:
+                    nxt.append(p / given)
+                    continue
+                names = (
+                    set(layer.value)
+                    if layer.type == "split" and isinstance(layer.value, (list, tuple))
+                    else None
+                )
+                kids = [
+                    d
+                    for d in sorted(p.iterdir())
+                    if d.is_dir()
+                    and not d.name.startswith(".")
+                    and (names is None or d.name in names)
+                ]
+                # A split level is optional on disk (a subset may drop it).
+                nxt += kids if kids or layer.type != "split" else [p]
+            paths = [p for p in nxt if p.is_dir()]
+        return paths
+
     def _sequence_dirs(self) -> list[Path]:
         """Sequence directories on disk, from the profile geometry alone.
 
-        Lists directories at the profile's sequence depth (children of the
-        ``fixed`` prefix).  Structural only -- no file discovery -- so it works
-        on a partially-built instance (``init``/``inventory``)."""
-        prefix = _fixed_layer_parts(self._layers[: self._seq_layer_idx])
-        base = self._root / Path(*prefix) if prefix else self._root
-        if not base.is_dir():
-            return []
+        Walks the layers down to the sequence layer -- a modality or split layer
+        above it (GOOSE: ``<modality>/<split>/<scene>``) fans out into several
+        parents, so a scene held in several modalities is listed once per
+        directory. Structural only -- no file discovery -- so it works on a
+        partially-built instance (``init``/``inventory``)."""
         if not self._has_sequence_layer:
-            return [base]
-        return sorted(
-            d for d in base.iterdir() if d.is_dir() and not d.name.startswith(".")
-        )
+            prefix = _fixed_layer_parts(self._layers[: self._seq_layer_idx])
+            base = self._root / Path(*prefix) if prefix else self._root
+            return [base] if base.is_dir() else []
+        return self._layer_dirs(self._seq_layer_idx + 1)
+
+    @classmethod
+    def sequence_channel_dirs(
+        cls, directory: str | Path, sequence_id: str, subdir: str
+    ) -> list[Path]:
+        """The on-disk directories that hold channel directory *subdir* of
+        sequence *sequence_id* -- one per split or modality fan-out the layout
+        has, and those that exist. What ``apairo status`` counts."""
+        self = cls.__new__(cls)
+        self._load_profile(directory)
+        end = max(self._seq_layer_idx, self._modality_layer_idx) + 1
+        return [
+            d
+            for d in self._layer_dirs(end, modality=subdir, sequence=sequence_id)
+            if d.is_dir()
+        ]
 
     def _structure(self) -> dict:
         """The structured self-description returned by :meth:`describe` /
@@ -1373,7 +1433,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             "name": manifest.get("name", root.name),
             "root": str(root),
             "layout": {"fixed": fixed},
-            "sequences": [d.name for d in self._sequence_dirs()],
+            "sequences": sorted({d.name for d in self._sequence_dirs()}),
             "splits": self.splits,
             "calibration": sorted(read_calibration(root)),
             "raw": {"present": present, "missing": missing, "channels": raw_channels},
