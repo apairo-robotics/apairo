@@ -34,7 +34,10 @@ sample.timestamp      # timestamp of the reference frame
 - **`tolerance`** -- reference frames where any channel has no event within
   the window are dropped, so every sample is guaranteed fresh. One number
   bounds every channel; a dict bounds each channel on its own (see
-  [a tolerance per channel](#a-tolerance-per-channel)).
+  [a tolerance per channel](#a-tolerance-per-channel)). A gap equal to the
+  tolerance is kept: the comparison allows a few ulp of the timestamps,
+  about 1 µs for epoch seconds, so `tolerance=0` also keeps events that
+  close to the tick.
 
 The matching is a pure index computation (one `searchsorted` per channel) --
 nothing is read from disk until access. Inspect the alignment with
