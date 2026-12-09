@@ -162,10 +162,12 @@ def channel_frame_files(
         )
     regex = re.compile(pattern)
 
-    def order_key(name: str) -> tuple[int, str]:
+    def order_key(name: str) -> tuple[tuple[int, ...], str]:
+        # Every numeric group, so `<sec>_<ms>` stems sort numerically however
+        # the millisecond field is padded.
         match = regex.search(Path(name).stem)
-        first = match.groups()[0] if (match and match.groups()) else None
-        return (int(first) if (first and first.isdigit()) else 0, name)
+        groups = match.groups() if match else ()
+        return (tuple(int(g) for g in groups if g and g.isdigit()), name)
 
     tails = tuple(f"_{s}" for s in variant_suffixes)
     names = sorted(
