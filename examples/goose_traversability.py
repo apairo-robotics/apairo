@@ -5,9 +5,10 @@ mask (0 / 1) using a YAML config. The runner handles file naming, saving, and
 .apairo registration automatically via run_preprocess.
 
 Usage:
-    python examples/goose_traversability.py \
-        --root /data/goose/GOOSE_3D \
-        --config examples/goose_traversable_labels.yaml
+    python examples/goose_traversability.py --root /data/goose/GOOSE_3D/train
+
+--config is optional: it points to a YAML file with a `traversable_map` list of
+class ids, which replaces the built-in TRAVERSABLE_LABELS.
 """
 
 import argparse
@@ -42,9 +43,11 @@ class TraversabilityPreprocessor(FramePreprocessor):
     timestamps_from = "labels"
     sources = ["labels"]
 
-    def __init__(self, config_path: str | Path) -> None:
-        with open(config_path) as f:
-            cfg = yaml.safe_load(f)
+    def __init__(self, config_path: str | Path | None = None) -> None:
+        cfg: dict = {}
+        if config_path is not None:
+            with open(config_path) as f:
+                cfg = yaml.safe_load(f) or {}
         self._traversable: set[int] = set(
             cfg.get("traversable_map") or TRAVERSABLE_LABELS
         )
@@ -75,7 +78,8 @@ def main():
     root_dir = Path(args.root).resolve()
     preprocessor = TraversabilityPreprocessor(args.config)
 
-    logging.info("Config          : %s", Path(args.config).resolve())
+    if args.config is not None:
+        logging.info("Config          : %s", Path(args.config).resolve())
     logging.info("Traversable IDs : %s", sorted(preprocessor._traversable))
     logging.info("Dataset root    : %s", root_dir)
     logging.info(
