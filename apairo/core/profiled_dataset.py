@@ -817,7 +817,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         for key, spec in stacked_native.items():
             seq_paths = {p.parent.name: p for p in self._discover_sequence_files(key)}
             self._loaders[key] = self._build_stacked_loader(
-                seq_paths, reshape=spec.reshape, reader=_loadtxt_2d
+                seq_paths, reshape=spec.reshape, reader=_loadtxt_2d, label=key
             )
         for key, fmt in stacked_derived.items():
             paths = self._discover_derived(key, fmt, apply_frame_filter=False)
@@ -826,6 +826,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                 seq_dirs,
                 reshape=None,
                 reader=functools.partial(fmt.open, meta=channels[key]),
+                label=key,
             )
 
         # Expose loaders and keys under their public (alias) name; file
@@ -1000,10 +1001,12 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             arr = seq_stamps.get(seq)
             if arr is None:  # a loaded sequence has no sidecar -> clockless
                 return None
-            if row >= len(arr):
+            if len(arr) != len(rows[seq]):
                 raise ValueError(
-                    f"{label}: sequence '{seq}' sidecar '{name}' is shorter than its "
-                    f"frames (need row {row}, have {len(arr)})."
+                    f"{label}: sequence '{seq}' sidecar '{name}' has {len(arr)} "
+                    f"row(s) for {len(rows[seq])} frame(s) on disk. Rows are "
+                    f"matched to frames by rank, so a missing or extra frame "
+                    f"would shift them."
                 )
             out.append(float(arr[row]))
         return self._validate_clock(label, np.asarray(out, dtype=float))
@@ -1032,11 +1035,11 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             seq_files = by_seq.get(seq, [])
             if not seq_files:  # a loaded sequence has no clock source -> clockless
                 return None
-            if row >= len(seq_files):
+            if len(seq_files) != len(rows[seq]):
                 raise ValueError(
                     f"{label}: sequence '{seq}' has {len(seq_files)} clock file(s) "
-                    f"but the frames need row {row} -- the clock source must be 1:1 "
-                    f"co-indexed with the frames."
+                    f"for {len(rows[seq])} frame(s) -- the clock source must be "
+                    f"1:1 co-indexed with the frames."
                 )
             out.append(seq_files[row])
         return out
@@ -1292,15 +1295,35 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         return self._anchor_rows_cache
 
     def _build_stacked_loader(
-        self, seq_paths, reshape, reader
+        self, seq_paths, reshape, reader, label: str = "channel"
     ) -> _StackedSequenceLoader:
         """Wrap one stacked file per sequence (``{seq_id: path}``) into a loader
         aligned to the selected global frame order, so it stays in step with the
-        per-frame channels under splits and filters."""
+        per-frame channels under splits and filters.
+
+        Rows are matched to frames by rank, so each loaded sequence's file must
+        exist and hold exactly one row per frame of the sequence's full anchor
+        order -- a scan missing on disk would otherwise shift every later row."""
         if self._ref_key is not None and self._seq_groups:
             rows = self._full_anchor_rows()
             seqs, stems = self.frame_sequence_ids, self.frame_stems
             index = [(seqs[i], rows[seqs[i]][stems[i]]) for i in range(len(self))]
+            for seq in sorted({sq for sq, _ in index}):
+                if seq not in seq_paths:
+                    raise ValueError(
+                        f"Channel '{label}': sequence '{seq}' has no file for it "
+                        f"(found for {sorted(seq_paths)}). Remove '{label}' from "
+                        f"keys, or load only the sequences that have it."
+                    )
+                n_rows = len(reader(seq_paths[seq]))
+                if n_rows != len(rows[seq]):
+                    raise ValueError(
+                        f"Channel '{label}': sequence '{seq}' has {n_rows} row(s) "
+                        f"in '{seq_paths[seq]}' for {len(rows[seq])} frame(s) on "
+                        f"disk. Rows are matched to frames by rank, so a missing "
+                        f"or extra frame would shift them; complete the tree or "
+                        f"the file."
+                    )
         else:
             # No per-frame anchor to define a selection: expose every row in order.
             index = [
