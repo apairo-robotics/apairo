@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from apairo.core.config import read_config, write_config
-from apairo.core.preprocessor import FramePreprocessor
+from apairo.core.preprocessor import FramePreprocessor, SequencePreprocessor
 from apairo.core.sample import Sample
 from apairo.dataset.raw import RawDataset
 from apairo.preprocess import Convert
@@ -214,3 +214,41 @@ def test_the_format_is_checked_on_every_frame_not_only_the_first(tmp_path):
         RawDataset.run_preprocess(_Drift(), seq)
     assert not (seq / "drift").exists()
     RawDataset.run_preprocess(_Drift(), seq, output_format="npys")
+
+
+class _PointLabels(SequencePreprocessor):
+    """One label per point: rows of a different length in every frame."""
+
+    output_key = "labels"
+    input_keys = ["velodyne"]
+    timestamps_from = "velodyne"
+
+    def __init__(self, as_list: bool = False) -> None:
+        self.as_list = as_list
+
+    def __call__(self, frames):
+        rows = [np.zeros(len(s.data["velodyne"]) - i, np.uint8) for i, s in enumerate(frames)]
+        if self.as_list:
+            return rows
+        out = np.empty(len(rows), dtype=object)
+        out[:] = rows
+        return out
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+def test_a_ragged_sequence_output_is_written_per_frame(tmp_path, as_list):
+    """Review 2026-12-09: rows of different lengths were stacked into one
+    object array, pickled into a .npy that apairo then refused to read."""
+    seq = _bin_seq(tmp_path / "seq")
+    RawDataset.run_preprocess(_PointLabels(as_list), seq)
+    assert read_config(seq)["channels"]["labels"]["loader"] == "npys"
+    ds = RawDataset(seq, keys=["labels"])
+    assert [len(ds.loaders["labels"][i]) for i in range(3)] == [8, 7, 6]
+
+
+def test_an_object_array_is_refused_in_a_stacked_format(tmp_path):
+    """Review 2026-12-09: np.save pickles an object array; nothing is written."""
+    seq = _bin_seq(tmp_path / "seq")
+    with pytest.raises(ValueError, match="rows of different shapes"):
+        RawDataset.run_preprocess(_PointLabels(), seq, output_format="npy")
+    assert not (seq / "labels").exists()

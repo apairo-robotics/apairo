@@ -61,7 +61,10 @@ class _OutputFormats:
     2. otherwise the format of the input channel, when it can hold the output:
        an image mask stays an image, a cloud stays a cloud;
     3. otherwise ``npys`` (one ``.npy`` per frame) for a frame preprocessor,
-       ``npy`` (one stacked array) for a sequence preprocessor.
+       ``npy`` (one stacked array) for a sequence preprocessor -- ``npys``
+       again when its rows differ in shape.
+
+    An object array is never written: np.save would pickle it.
 
     A stacked format holds every frame of a sequence, so it is ruled out when
     the run selects frames within sequences (a split listing frames): refused
@@ -92,10 +95,16 @@ class _OutputFormats:
     @staticmethod
     def _fits(fmt: Format, value: np.ndarray, *, frame: bool) -> bool:
         # One frame against a stacked format is tried as a one-row channel; a
-        # sequence's result against a per-frame format, as its first row.
+        # sequence's result against a per-frame format, as its first row. An
+        # object array (rows of different shapes) is never written: np.save
+        # would pickle it, and apairo does not read pickles back.
         if frame:
-            return fmt.can_write(value if fmt.per_frame else value[None])
-        return len(value) > 0 and fmt.can_write(value[0] if fmt.per_frame else value)
+            stored = value if fmt.per_frame else value[None]
+        elif len(value) == 0:
+            return False
+        else:
+            stored = np.asarray(value[0]) if fmt.per_frame else value
+        return stored.dtype != object and fmt.can_write(stored)
 
     def choose_all(self, results: dict[str, np.ndarray], *, frame: bool) -> dict:
         """Every output's format, decided before any of them is written: a
@@ -128,8 +137,13 @@ class _OutputFormats:
                 and self._fits(candidate, value, frame=frame)
             ):
                 fmt = candidate
-            else:
+            elif self._fits(self._default, value, frame=frame):
                 fmt = self._default
+            else:
+                # Rows of different shapes cannot be stacked: one file each.
+                fmt = self._per_frame_default
+                if not self._fits(fmt, value, frame=frame):
+                    self._refuse(key, value, fmt, frame=frame)
         logger.info("%-20s  '%s' written as %s", self._label, key, fmt.name)
         self.chosen[key] = fmt
         return fmt
@@ -137,6 +151,13 @@ class _OutputFormats:
     def _refuse(self, key: str, value: np.ndarray, fmt: Format, *, frame: bool):
         writable = ", ".join(f.name for f in formats() if f.writes)
         chosen = " (chosen to match the input)" if key in self.automatic else ""
+        if value.dtype == object:
+            raise ValueError(
+                f"{self._label}: output '{key}' is an object array (rows of "
+                f"different shapes{' per frame' if frame else ''}), which the "
+                f"'{fmt.name}' format would pickle. Return one numeric array "
+                f"per frame and write it per frame (output_format='npys')."
+            )
         raise ValueError(
             f"{self._label}: output '{key}' ({value.dtype}, shape "
             f"{value.shape}{' per frame' if frame else ''}) cannot be "
@@ -254,6 +275,16 @@ def _input_format(dataset: Any, preprocessor: Preprocessor) -> str | None:
 def _to_numpy(data) -> np.ndarray:
     if hasattr(data, "detach"):  # torch.Tensor
         return data.detach().cpu().numpy()
+    if isinstance(data, (list, tuple)):
+        try:
+            return np.asarray(data)
+        except ValueError:
+            # Rows of different shapes (one label per point, say): kept as an
+            # object array of rows, which only a per-frame format can write.
+            rows = np.empty(len(data), dtype=object)
+            for i, row in enumerate(data):
+                rows[i] = _to_numpy(row)
+            return rows
     return np.asarray(data)
 
 
