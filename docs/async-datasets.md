@@ -159,7 +159,7 @@ and the sequence order. When absent, sequences are discovered and sorted by name
 # <root>/.apairo/dataset.yaml
 version: 1
 name: my_dataset
-sequences: [seq_a, seq_b, seq_c]   # load order
+sequences: [seq_a, seq_b, seq_c]   # load order; names are strings (quote numeric ones: '00000')
 ```
 
 ### Initializing an existing directory

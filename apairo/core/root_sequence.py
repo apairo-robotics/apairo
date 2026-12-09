@@ -208,7 +208,9 @@ class RootSequenceMixin(_MixinBase):
 
         On a root dataset each sequence is synchronized independently (clocks are
         not comparable across recordings) and the results concatenated, so an
-        external clock array is only valid on a single sequence.
+        external clock array is only valid on a single sequence. Without
+        *reference*, the first sequence picks the lowest-frequency channel and
+        every other sequence uses it.
         """
         if not self._is_root:
             return super().synchronize(
@@ -226,12 +228,17 @@ class RootSequenceMixin(_MixinBase):
         # The root's own steps: each sequence is synchronized from its stored
         # channels, like a single sequence is.
         warn_steps_not_synchronized(getattr(self, "_pipeline", None))
-        return SynchronizedSequences(
-            [
-                seq.synchronize(reference=reference, method=method, tolerance=tolerance)
-                for seq in self._sequences
-            ]
-        )
+        views = []
+        for seq in self._sequences:
+            view = seq.synchronize(
+                reference=reference, method=method, tolerance=tolerance
+            )
+            if reference is None:
+                # one reference for the whole root: the first sequence's pick,
+                # not one per sequence (equal rates are decided by clock jitter)
+                reference = view.reference
+            views.append(view)
+        return SynchronizedSequences(views)
 
     def load_view(self, name: str, *, interpolators: dict | None = None):
         """Reload view *name* of every sequence -- see

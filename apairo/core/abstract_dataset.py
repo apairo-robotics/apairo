@@ -582,6 +582,8 @@ class AbstractDataset(ABC):
 
         if isinstance(key_or_fn_or_indices, (np.ndarray, list)):
             return FilteredView(self, key_or_fn_or_indices)
+        if fn is None and isinstance(key_or_fn_or_indices, (range, tuple)):
+            return FilteredView(self, np.asarray(key_or_fn_or_indices, dtype=int))
 
         if fn is None:
             indices = [i for i in range(len(self)) if key_or_fn_or_indices(self[i])]

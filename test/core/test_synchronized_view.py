@@ -489,3 +489,18 @@ def test_repeated_reference_stamps_pair_row_for_row(tmp_path, method):
     ds = _make_async_dataset(tmp_path, [0.0, 0.1, 0.1, 0.2], np.arange(30) * 0.01)
     view = ds.synchronize(reference="lidar", method=method)
     assert view.frame_indices["lidar"].tolist() == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("method", ["previous", "next", "nearest"])
+@pytest.mark.parametrize("t0", [0.0, 1.7e9])
+def test_an_event_exactly_at_the_tolerance_is_kept(method, t0):
+    """Review 2026-12-09: a gap equal to tolerance must not depend on rounding."""
+    from apairo.dataset.stream import StreamDataset
+
+    k = np.arange(1000)
+    lidar = np.round(t0 + k * 0.1, 3)
+    camera = np.round(t0 + k * 0.1 + 0.05, 3)
+    ds = StreamDataset({"lidar": (lidar, list(k)), "camera": (camera, list(k))})
+    ref = "camera" if method == "previous" else "lidar"
+    view = ds.synchronize(reference=ref, method=method, tolerance=0.05)
+    assert len(view) == 1000

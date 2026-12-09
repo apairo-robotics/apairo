@@ -191,7 +191,7 @@ Identity for a dataset **root** (the parent of several sequence directories).
 version: 1
 class: Rellis3DDataset   # the profiled class that produced the layout (profiled roots)
 name: my_dataset         # optional display name
-sequences: [00000, 00001]  # generic roots: sequence order
+sequences: ['00000', '00001']  # generic roots: sequence order and filter (quote numeric names)
 channels: {lidar: {kind: raw}}  # generic roots: channel roll-up
 ```
 

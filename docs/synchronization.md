@@ -144,6 +144,11 @@ recordings. For the same reason an external clock array is refused on a
 root: synchronize the sequences one by one (`ds.sequences[i].synchronize(...)`)
 and [concatenate](combining.md) the results.
 
+Without `reference`, the first sequence picks its lowest-frequency channel and
+every other sequence synchronizes on that same channel, so the reference never
+changes from one sequence to the next. Inspect each alignment through
+`view.datasets[i]`.
+
 ## The full API follows
 
 The view is synchronous, so everything that works on synchronous datasets
