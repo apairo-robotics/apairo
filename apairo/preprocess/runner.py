@@ -3,12 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
+import socket
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from apairo.core.config import remove_channel
 from apairo.core.formats import Format, find_format, formats, get_format
 from apairo.core.preprocessor import (
     FramePreprocessor,
@@ -114,13 +117,7 @@ class _OutputFormats:
                     f"split). Run on every frame, or choose a per-frame format."
                 )
             if not self._fits(fmt, value, frame=frame):
-                writable = ", ".join(f.name for f in formats() if f.writes)
-                raise ValueError(
-                    f"{self._label}: output '{key}' ({value.dtype}, shape "
-                    f"{value.shape}{' per frame' if frame else ''}) cannot be "
-                    f"stored in the '{fmt.name}' format. Choose another with "
-                    f"output_format= or output_loader ({writable})."
-                )
+                self._refuse(key, value, fmt, frame=frame)
         else:
             self.automatic.add(key)
             candidate = self._input
@@ -136,6 +133,23 @@ class _OutputFormats:
         logger.info("%-20s  '%s' written as %s", self._label, key, fmt.name)
         self.chosen[key] = fmt
         return fmt
+
+    def _refuse(self, key: str, value: np.ndarray, fmt: Format, *, frame: bool):
+        writable = ", ".join(f.name for f in formats() if f.writes)
+        chosen = " (chosen to match the input)" if key in self.automatic else ""
+        raise ValueError(
+            f"{self._label}: output '{key}' ({value.dtype}, shape "
+            f"{value.shape}{' per frame' if frame else ''}) cannot be "
+            f"stored in the '{fmt.name}' format{chosen}. Choose another with "
+            f"output_format= or output_loader ({writable})."
+        )
+
+    def check_frame(self, key: str, value: np.ndarray) -> None:
+        """A per-frame format was chosen on the first frame; every later frame
+        has to fit it too, or it would be cast or flattened without a word."""
+        fmt = self.chosen[key]
+        if fmt.per_frame and not self._fits(fmt, value, frame=True):
+            self._refuse(key, value, fmt, frame=True)
 
     def per_frame_instead(self, key: str) -> Format:
         """A format chosen automatically that turns out unable to hold the
@@ -447,6 +461,13 @@ def run(
     }
     for _, registry, key in targets:
         _refuse_collision(key, registries[registry], registry)
+    own = sorted(set(preprocessor.outputs) & set(preprocessor.input_keys))
+    if own:
+        raise ValueError(
+            f"{type(preprocessor).__name__}: output '{own[0]}' is also its own "
+            f"input, and a recomputed output is removed before it is read. "
+            f"Choose another output_key, then rename or remove the old channel."
+        )
 
     # A run interrupted before it registered its output (Ctrl-C, a crash, an
     # exception in the preprocessor) leaves its marker behind: that output is
@@ -454,7 +475,14 @@ def run(
     # this the directory held data no channel entry accounted for, and neither
     # overwrite nor reuse could run again.
     for directory, _, key in targets:
-        if (directory / _IN_PROGRESS).exists():
+        marker = directory / _IN_PROGRESS
+        if marker.exists():
+            if _run_is_alive(marker):
+                raise FileExistsError(
+                    f"Output '{key}' is being written by a run in progress "
+                    f"({directory}). Wait for it to finish, or choose another "
+                    f"output_key."
+                )
             logger.info(
                 "Removing the incomplete output '%s' of an interrupted run (%s).",
                 key,
@@ -482,6 +510,7 @@ def run(
             root_dir.name,
         )
         return
+    doomed: list[tuple[Path, Path, str]] = []
     for directory, registry, key in targets:
         if not holds_data(directory):
             continue
@@ -496,8 +525,11 @@ def run(
                 f"{directory} holds data apairo did not write as '{key}': it is "
                 f"left alone. Delete it, or choose another output_key."
             )
-        # Recomputed: the old output goes first, so files of a previous format
-        # cannot be read back with the new ones.
+        doomed.append((directory, registry, key))
+    # Recomputed: the old output goes first, so files of a previous format
+    # cannot be read back with the new ones -- but only once every target has
+    # been checked, so a refusal leaves all of them as they were.
+    for directory, _, _ in doomed:
         shutil.rmtree(directory)
 
     logger.info(
@@ -510,7 +542,9 @@ def run(
 
     for directory, _, _ in targets:
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / _IN_PROGRESS).touch()
+        (directory / _IN_PROGRESS).write_text(
+            f"{socket.gethostname()}\n{os.getpid()}\n"
+        )
 
     try:
         if isinstance(preprocessor, FramePreprocessor):
@@ -522,6 +556,13 @@ def run(
         # killed outright leaves the marker, and the next run removes it.)
         for directory, _, _ in targets:
             shutil.rmtree(directory, ignore_errors=True)
+        # The replaced outputs are gone: so is their declaration, or their key
+        # would be declared with nothing behind it.
+        for _, registry, key in doomed:
+            try:
+                remove_channel(registry, key)
+            except (KeyError, FileNotFoundError):
+                pass  # declared elsewhere (a declaration file), not in channels.yaml
         raise
 
     keys = preprocessor.outputs
@@ -543,6 +584,24 @@ def run(
     # Registered: the output is complete.
     for directory, _, _ in targets:
         (directory / _IN_PROGRESS).unlink(missing_ok=True)
+
+
+def _run_is_alive(marker: Path) -> bool:
+    """Whether the run that wrote *marker* is still going: it ran on this host,
+    and its process exists. A marker without a readable owner, or from another
+    host, cannot be told from a leftover, and is taken for one."""
+    try:
+        host, pid = marker.read_text().split()[:2]
+        if host != socket.gethostname() or int(pid) == os.getpid():
+            return False
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # the process exists, under another user
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def _run_frame(
@@ -568,6 +627,7 @@ def _run_frame(
         chosen = outputs.choose_all(results, frame=True)
         for key, result in results.items():
             fmt = chosen[key]
+            outputs.check_frame(key, result)
             path = dataset.derived_path(idx, key, _ext(fmt))
             if fmt.per_frame:
                 fmt.write_frame(path, result)

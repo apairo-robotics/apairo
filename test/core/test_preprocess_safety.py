@@ -181,3 +181,36 @@ def test_a_stacked_format_is_not_used_for_a_split_run(tmp_path):
             val.loaders["mean_height"][i],
             val.loaders["lidar"][i][:, 2].mean(keepdims=True),
         )
+
+
+def _bin_seq(path):
+    d = path / "velodyne"
+    d.mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    for i in range(3):
+        (rng.normal(size=(8, 4)) * 10).astype(np.float32).tofile(d / f"{i:06d}.bin")
+    np.savetxt(d / "timestamps.txt", np.arange(3) * 0.1)
+    return path
+
+
+class _Drift(FramePreprocessor):
+    output_key = "drift"
+    input_keys = ["velodyne"]
+
+    def __call__(self, sample: Sample):
+        cloud = sample.data["velodyne"]
+        i = int(round(sample.timestamp * 10))
+        if i == 1:
+            return cloud.astype(np.float64) + np.array([4.48e6, 0, 0, 0])
+        return cloud[:, :3] if i == 2 else cloud
+
+
+def test_the_format_is_checked_on_every_frame_not_only_the_first(tmp_path):
+    """Review 2026-12-09: a bin output chosen on frame 0 silently cast or
+    flattened later frames it could not hold; the run now refuses and names
+    the way out, and leaves nothing behind."""
+    seq = _bin_seq(tmp_path / "seq")
+    with pytest.raises(ValueError, match=r"cannot be stored in the 'bin' format"):
+        RawDataset.run_preprocess(_Drift(), seq)
+    assert not (seq / "drift").exists()
+    RawDataset.run_preprocess(_Drift(), seq, output_format="npys")
