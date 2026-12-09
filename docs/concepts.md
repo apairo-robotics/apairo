@@ -52,10 +52,10 @@ class Goose3DDataset(ProfiledDataset):
 
 ## The `.apairo` sidecar
 
-When you run a preprocessing pipeline on a dataset, the output files are written alongside the original data and their location is recorded in a `.apairo` YAML sidecar file at the dataset root (or sequence directory).
+When you run a preprocessing pipeline on a dataset, the output files are written alongside the original data and their location is recorded in a `.apairo/` sidecar directory at the dataset root (or sequence directory).
 
 ```yaml
-# .apairo
+# .apairo/channels.yaml
 version: 1
 channels:
   trav_label:
@@ -93,8 +93,6 @@ from apairo import Convert, RawDataset
 
 RawDataset.run_preprocess(Convert("imu", to="zarr"), seq)   # -> seq/imu_zarr/
 ```
-
-One container holding a whole recording, such as an HDF5 file or a Zarr group of several channels, is not read yet.
 
 ---
 
