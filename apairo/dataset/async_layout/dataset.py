@@ -355,6 +355,11 @@ class AsyncLayoutDataset(AbstractDataset):
             )
             if resolved.is_dir():
                 self._files[self._public(real)] = str(resolved)
+            else:
+                # A declared directory that is not there is a missing channel,
+                # not licence to read the same-name directory: that holds other
+                # data (lidar/ for a mistyped lidar_deskewed).
+                self._files.pop(self._public(real), None)
 
         # Sub-channels that share another channel's directory instead of owning
         # one: a suffixed per-frame variant (*_intensity.npy), or a colocated

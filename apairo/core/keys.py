@@ -129,7 +129,8 @@ def parse_filename_key(
                 out[i] = float(".".join(groups))
             else:
                 out[i] = sum(
-                    _scaled(int(g), float(s)) for g, s in zip(groups, scale, strict=True)
+                    _scaled(int(g), float(s))
+                    for g, s in zip(groups, scale, strict=True)
                 )
         except ValueError as exc:
             raise ValueError(
@@ -165,7 +166,9 @@ def parse_column_key(
         if factor is None:
             out[i] = value
         else:
-            out[i] = _scaled(value, factor) if isinstance(value, int) else value * factor
+            out[i] = (
+                _scaled(value, factor) if isinstance(value, int) else value * factor
+            )
     return out
 
 
