@@ -413,3 +413,64 @@ def test_satellite_versions_are_recorded_and_checked(tmp_path):
     path.write_text(json.dumps(doc))
     with pytest.warns(UserWarning, match=f"apairo_transform 0.0.1 -> {installed}"):
         load_chain(path)
+
+
+class Mul:
+    input_keys = ["img"]
+    output_keys = ["img"]
+
+    def __init__(self, k) -> None:
+        self.k = k
+
+    def __call__(self, s: Sample) -> Sample:
+        s.data["img"] = s.data["img"] * self.k
+        return s
+
+
+def _images() -> StreamDataset:
+    return StreamDataset(
+        {"img": (np.arange(2) * 0.1, [np.full((2, 2), 200, np.uint8)] * 2)}
+    )
+
+
+def test_a_numpy_scalar_keeps_its_dtype(tmp_path):
+    """A numpy scalar parameter reloads with its dtype (uint8 * int64 must not
+    overflow after load_chain).
+
+    Review 2026-12-09.
+    """
+    view = _images().transform(Mul(np.int64(2)), in_place=False).inference("img")
+    chain = load_chain(view.save(tmp_path / "c.json"), trusted=["test"])
+    a, b = view.on(_images())[0].data["img"], chain.on(_images())[0].data["img"]
+    assert b.dtype == a.dtype
+    assert np.array_equal(a, b)
+
+
+def test_a_chain_from_a_directly_built_view_stays_refused_after_load(tmp_path):
+    """The opaque flag is saved: on() still refuses the reloaded chain.
+
+    Review 2026-12-09: it replayed the chain without the view's work.
+    """
+    from apairo.core.synchronized_view import SynchronizedView
+
+    stream = _stream()
+    sync = SynchronizedView(stream, reference="lidar")
+    view = sync.transform(Weights("m.pt"), in_place=False).inference("pred")
+    with pytest.raises(ValueError, match="built directly"):
+        view.on(_stream())
+    chain = load_chain(view.save(tmp_path / "c.json"), trusted=["test"])
+    with pytest.raises(ValueError, match="built directly"):
+        chain.on(_stream())
+
+
+def test_a_numpy_float64_scalar_keeps_its_dtype(tmp_path):
+    """np.float64 is a Python float: it still reloads as a numpy scalar, so a
+    float32 channel computes in float64 as before saving.
+
+    Review 2026-12-09.
+    """
+    data = StreamDataset({"img": (np.arange(2) * 0.1, [np.ones(2, np.float32)] * 2)})
+    view = data.transform(Mul(np.float64(0.5)), in_place=False).inference("img")
+    chain = load_chain(view.save(tmp_path / "c.json"), trusted=["test"])
+    a, b = view.on(data)[0].data["img"], chain.on(data)[0].data["img"]
+    assert b.dtype == a.dtype

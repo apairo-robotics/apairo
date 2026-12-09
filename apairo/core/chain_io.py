@@ -101,10 +101,10 @@ def _path_of(obj: Any, where: str) -> str:
 
 
 def _encode(value: Any, where: str) -> Any:
+    if isinstance(value, np.generic):
+        return {_TAG: "scalar", "dtype": str(value.dtype), "value": value.item()}
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
-    if isinstance(value, np.generic):
-        return value.item()
     if isinstance(value, np.ndarray):
         if value.dtype == object:
             raise ChainDeclarationError(f"{where}: an object array cannot be declared.")
@@ -262,6 +262,7 @@ def save_chain(chain: Chain, path: str | Path) -> Path:
                 ],
                 "drop": sorted(n.drop),
                 "keys": n.keys,
+                "opaque": n.opaque,
                 "required": sorted(n.required) if n.required is not None else None,
             }
         )
@@ -335,6 +336,8 @@ def _decode(value: Any, trusted: tuple[str, ...]) -> Any:
     tag = value.get(_TAG)
     if tag == "ndarray":
         return np.asarray(value["data"], dtype=value["dtype"])
+    if tag == "scalar":
+        return np.dtype(value["dtype"]).type(value["value"])
     if tag == "tuple":
         return tuple(_decode(v, trusted) for v in value["items"])
     if tag == "set":
@@ -439,6 +442,7 @@ def load_chain(path: str | Path, *, trusted: Iterable[str] = ()) -> Chain:
                 set(raw["drop"]),
                 raw["label"],
                 keys=raw["keys"],
+                opaque=raw.get("opaque", False),
                 required=(
                     frozenset(raw["required"]) if raw["required"] is not None else None
                 ),
