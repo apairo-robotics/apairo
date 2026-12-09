@@ -105,6 +105,13 @@ class FilteredView(AbstractDataset):
         """Channel id for every frame in this view (delegated from parent)."""
         return self._parent.frame_channel_ids[self._indices]
 
+    @property
+    def _frame_segment_ids(self) -> np.ndarray | None:
+        """The concatenation seams of the parent, at the kept frames, so
+        ``window()`` still stops at them (``None`` when not a concat)."""
+        seg = getattr(self._parent, "_frame_segment_ids", None)
+        return None if seg is None else seg[self._indices]
+
     def frame_info(self, idx: int):
         """Provenance of a view frame -- the parent's, at the remapped index."""
         return self._parent.frame_info(int(self._indices[idx]))

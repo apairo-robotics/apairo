@@ -48,6 +48,20 @@ def test_opening_from_python_notes_the_class_for_the_cli(tmp_path, capsys):
     assert "SemanticKittiDataset" in capsys.readouterr().out
 
 
+def test_a_user_subclass_notes_the_class_the_cli_knows(tmp_path, capsys):
+    """Review 2026-12-09, relecture 0.11.1: a subclass the CLI cannot resolve
+    is noted as its first registered base."""
+    from apairo.core.config import read_manifest
+
+    class MyKitti(SemanticKittiDataset):
+        pass
+
+    root = _tree(tmp_path)
+    MyKitti(root)
+    assert read_manifest(root)["class"] == "SemanticKittiDataset"
+    assert _run(["check", str(root)]) == 0
+
+
 def test_default_channels_follow_the_profile(tmp_path):
     """Review 2026-12-09: a modality copied after the first opening joins the
     default channels."""

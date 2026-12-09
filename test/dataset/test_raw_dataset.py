@@ -796,23 +796,6 @@ def test_root_calibration_reads_root_file_and_warns_on_conflict(tmp_path):
     assert ds.sequences[0].calibration.get_tf("lidar", "base_link")[0, 3] == 1.0
 
 
-def test_sequence_added_after_the_manifest_is_loaded_with_a_warning(tmp_path):
-    """A sequence on disk but absent from dataset.yaml is not dropped silently.
-    Review 2026-12-09 (CORE-22)."""
-    root = _two_seq_root(tmp_path)
-    RawDataset.init(root)
-    _make_npys_channel(
-        root / "s3",
-        "lidar",
-        [np.array([300 + i]) for i in range(4)],
-        np.arange(4) * 0.1,
-    )
-    with pytest.warns(UserWarning, match="s3"):
-        ds = RawDataset(root)
-    assert ds.sequence_ids == ["s1", "s2", "s3"]
-    assert len(ds) == 14
-
-
 def test_init_again_keeps_the_manifest_name(tmp_path, monkeypatch):
     """Re-running init without a name keeps the manifest's name, and from the
     root ('.') defaults to the directory name. Review 2026-12-09 (CORE-03)."""
@@ -981,3 +964,43 @@ def test_a_listed_sequence_missing_on_disk_is_a_config_error(root_dataset):
     _write_manifest(root, "x", ["seq_a", "seq_b", "ghost"])
     with pytest.raises(ConfigError, match="ghost"):
         RawDataset(root)
+
+
+def test_declared_sequence_with_nested_channel_groups_is_a_sequence(tmp_path):
+    """Review 2026-12-09, relecture 0.11.1: channel groups (camera/left) under a
+    sequence whose apairo.yaml points into them are channels, not sequences."""
+    seq = tmp_path / "nested"
+    t = np.arange(4) * 0.1
+    for name in ("camera/left", "camera/right", "lidar/top", "lidar/front", "imu"):
+        _make_npys_channel(seq, name, [np.full(2, float(i)) for i in range(4)], t)
+    (seq / "apairo.yaml").write_text(
+        "version: 1\n"
+        "channels:\n"
+        "  cam_left: {loader: npys, directory: camera/left}\n"
+        "  cam_right: {loader: npys, directory: camera/right}\n"
+        "  lidar_top: {loader: npys, directory: lidar/top}\n"
+        "  lidar_front: {loader: npys, directory: lidar/front}\n"
+    )
+    ds = RawDataset(seq)
+    assert not ds._is_root
+    assert {"cam_left", "cam_right", "lidar_top", "lidar_front"} <= set(ds.keys)
+    assert not (seq / "camera" / CONFIG_DIR).exists()
+    assert not (seq / "lidar" / CONFIG_DIR).exists()
+
+
+def test_manifest_sequences_filter_the_root(root_dataset):
+    """Review 2026-12-09, relecture 0.11.1: `sequences` in dataset.yaml filters
+    the root, as in 0.11.0; only `apairo check` reports an unlisted folder."""
+    import warnings
+
+    root, _, len_b = root_dataset
+    _write_manifest(root, "x", ["seq_b"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ds = RawDataset(root)
+    assert [s.name for s in ds.sequences] == ["seq_b"]
+    assert len(ds) == len_b
+
+    from apairo.core.config import verify_manifest
+
+    assert any("'seq_a' is on disk but not listed" in i for i in verify_manifest(root))

@@ -137,3 +137,20 @@ def test_cache_keys_come_from_parent_not_first_sample():
     assert cached.keys == ["imu", "lidar"]
     both = cached.concat(cached)
     assert all(both[i].data for i in range(len(both)))
+
+
+def test_cache_keeps_channels_written_by_a_step(ds):
+    """Review 2026-12-09, relecture 0.11.1: a channel a step writes survives
+    cache() and a concat of caches."""
+
+    class Model:
+        input_keys = ["lidar"]
+        output_keys = ["pred"]
+
+        def __call__(self, sample):
+            sample.data["pred"] = float(sample.data["lidar"].sum())
+            return sample
+
+    cached = ds.transform(Model(), in_place=False).cache()
+    assert cached.keys == ["lidar", "trav_gt", "ground_height", "pred"]
+    assert "pred" in cached.concat(cached)[0].data

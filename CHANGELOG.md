@@ -36,9 +36,8 @@ review of 2026-12-09; each has a test built from its reproduction:
 - On a root, `ds.calibration` reads `<root>/.apairo/calibration.yaml` and
   warns when an edge differs between sequences, instead of the last sequence
   silently winning.
-- `RawDataset(root)` loads sequences present on disk but absent from
-  `dataset.yaml` after the listed ones, with a warning that says to run
-  `apairo init`, instead of ignoring them silently.
+- `apairo check` reports the sequence folders that `dataset.yaml` does not
+  list: the list filters the root, so they are not loaded.
 - A root of bare `.h5` demonstrations opens with `declare="reassemble"`: a
   directory holding the file a declared channel reads (`array_file`) counts as
   a sequence, so no demonstration is skipped and a first failure no longer
