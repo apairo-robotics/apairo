@@ -544,6 +544,23 @@ def test_alias_command_remove(raw_root):
     assert "alias" not in read_config(raw_root / "seq_a")["channels"]["lidar"]
 
 
+def test_alias_command_respects_an_alias_the_declaration_gives(raw_root, capsys):
+    """Review 2026-12-09: a public name held by apairo.yaml is refused by name,
+    and so is editing, from the registry, an alias the declaration owns."""
+    from apairo import RawDataset
+
+    (raw_root / "apairo.yaml").write_text(
+        "version: 1\nchannels:\n  imu:\n    alias: motion\n"
+    )
+    _run(["init", str(raw_root)])
+    capsys.readouterr()
+    assert _run(["alias", "lidar", "motion", "--path", str(raw_root)]) == 1
+    assert "apairo.yaml" in capsys.readouterr().err
+    assert _run(["alias", "imu", "--remove", "--path", str(raw_root)]) == 1
+    assert "apairo.yaml" in capsys.readouterr().err
+    assert "motion" in RawDataset(raw_root / "seq_a").keys  # still loads
+
+
 def test_alias_command_unknown_channel_errors(raw_root):
     _run(["init", str(raw_root)])
     assert _run(["alias", "nope", "x", "--path", str(raw_root)]) == 1
@@ -633,7 +650,9 @@ def test_channel_remove_purge_deletes_a_table_of_a_shared_folder(tmp_path, capsy
         "  a: {loader: csv, directory: ., array_file: a.csv}\n"
         "  b: {loader: csv, directory: ., array_file: b.csv}\n"
     )
-    assert _run(["channel", "remove", "a", "--path", str(root), "--purge", "--yes"]) == 0
+    assert (
+        _run(["channel", "remove", "a", "--path", str(root), "--purge", "--yes"]) == 0
+    )
     assert "(data deleted)" in capsys.readouterr().out
     assert not (root / "a.csv").exists() and (root / "b.csv").exists()
 
@@ -645,7 +664,9 @@ def test_channel_remove_purge_says_when_it_deleted_nothing(tmp_path, capsys):
     (root / ".apairo" / "channels.yaml").write_text(
         "version: 1\nchannels:\n  a: {loader: csv, directory: .}\n"
     )
-    assert _run(["channel", "remove", "a", "--path", str(root), "--purge", "--yes"]) == 0
+    assert (
+        _run(["channel", "remove", "a", "--path", str(root), "--purge", "--yes"]) == 0
+    )
     cap = capsys.readouterr()
     assert "data deleted" not in cap.out
     assert "deleted nothing" in cap.err

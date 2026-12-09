@@ -1296,6 +1296,32 @@ def _alias_targets(path: Path, channel: str) -> list[Path]:
     ]
 
 
+def _declared_alias_clash(seq: Path, channel: str, alias: str | None) -> str | None:
+    """Why an alias for *channel* cannot be set or cleared from the registry: a
+    declaration (``apairo.yaml``, which loading lays over ``channels.yaml``)
+    already gives the channel its alias, or gives *alias* to another channel."""
+    for decl in (declaration_path(seq), inherited_declaration(seq)):
+        if decl is None or not Path(decl).is_file():
+            continue
+        try:
+            declared = read_declaration(decl)
+        except ValueError:
+            continue
+        mine = declared.get(channel, {}).get("alias")
+        if mine:
+            return (
+                f"'{channel}' takes its alias '{mine}' from {decl}, which "
+                f"`apairo alias` does not edit; change it there"
+            )
+        for other, meta in declared.items():
+            if alias and other != channel and meta.get("alias") == alias:
+                return (
+                    f"'{alias}' is already the alias of '{other}', declared in "
+                    f"{decl}; change it there"
+                )
+    return None
+
+
 def cmd_alias(args: argparse.Namespace) -> int:
     path = Path(args.path).expanduser()
     if not path.is_dir():
@@ -1321,11 +1347,16 @@ def cmd_alias(args: argparse.Namespace) -> int:
     clashes = [
         (seq, msg)
         for seq in targets
-        if (msg := alias_conflict(seq, args.channel, new_alias, force=args.force))
+        if (
+            msg := _declared_alias_clash(seq, args.channel, new_alias)
+            or alias_conflict(seq, args.channel, new_alias, force=args.force)
+        )
     ]
     if clashes:
         for seq, msg in clashes:
             print(f"cannot alias in '{seq.name}': {msg}", file=sys.stderr)
+        if any("change it there" in msg for _, msg in clashes):
+            return 1  # a declaration holds it: the message says where to edit
         directory = any("directory name" in msg for _, msg in clashes)
         print(
             "Pick another name"
