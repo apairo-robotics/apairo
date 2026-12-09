@@ -432,14 +432,18 @@ def test_a_format_needs_a_plain_name(plugins):
         register_format(Spaced)
 
 
-def test_a_broken_plugin_is_skipped_with_a_warning(plugins, caplog):
+def test_a_broken_plugin_is_skipped_with_a_warning(plugins, monkeypatch):
+    """Friction F-30, cas concrets 2026-12-09: the warning reaches the user, and
+    the KeyError of the unknown loader says the plugin failed."""
+    monkeypatch.setattr(registry, "_PLUGIN_FAILURES", {})
     plugins(
         ("broken", "apairo_missing_module:Nothing"), ("xyz", "apairo_xyz:XyzFormat")
     )
-    with caplog.at_level(logging.WARNING, logger="apairo.core.formats"):
+    with pytest.warns(UserWarning, match="format plugin 'broken' was not loaded"):
         names = registry.format_names()
     assert "xyz" in names and "broken" not in names
-    assert "format plugin 'broken' was not loaded" in caplog.text
+    with pytest.raises(KeyError, match="'broken' is installed but failed to load"):
+        registry.get_format("broken")
 
 
 def test_an_unknown_loader_points_at_plugins(tmp_path, plugins, capsys):

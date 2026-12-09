@@ -29,6 +29,7 @@ import importlib
 import logging
 import os
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -236,6 +237,7 @@ class Format:
 _FORMATS: dict[str, Format] = {}
 _BUILTINS: frozenset[str] = frozenset()
 _plugins_loaded = False
+_PLUGIN_FAILURES: dict[str, str] = {}
 
 
 def register_format(fmt: Format | type[Format], *, replace: bool = False) -> Format:
@@ -281,8 +283,13 @@ def _load_plugins() -> None:
             fmt = ep.load()
             register_format(fmt)
         except Exception as exc:
-            logger.warning(
-                "apairo: format plugin '%s' was not loaded: %s", ep.name, exc
+            # A warning, not a log record: the library's logger is silent by
+            # default, and the user must learn why the loader is unknown.
+            _PLUGIN_FAILURES[ep.name] = f"{type(exc).__name__}: {exc}"
+            warnings.warn(
+                f"apairo: format plugin '{ep.name}' was not loaded: "
+                f"{_PLUGIN_FAILURES[ep.name]}",
+                stacklevel=2,
             )
 
 
@@ -297,6 +304,12 @@ def get_format(name: str) -> Format:
     try:
         return _FORMATS[name]
     except KeyError:
+        if name in _PLUGIN_FAILURES:
+            raise KeyError(
+                f"Format plugin '{name}' is installed but failed to load "
+                f"({_PLUGIN_FAILURES[name]}). Fix the plugin's import (a folder "
+                f"of the same name on sys.path can shadow it)."
+            ) from None
         raise KeyError(
             f"Unknown loader '{name}'. Known formats: {', '.join(sorted(_FORMATS))}. "
             f"A format can be added as a plugin -- see the 'Write a format plugin' docs."
