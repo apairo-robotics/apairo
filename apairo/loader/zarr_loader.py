@@ -6,7 +6,7 @@ import numpy as np
 
 from apairo.core.abstract_loader import AbstractLoader
 
-_WINDOW_BYTES = 8 << 20  # rows read ahead of the one asked for, at most this much
+_WINDOW_BYTES = 8 << 20  # a chunk bigger than this is read in several windows
 
 
 class ZarrLoader(AbstractLoader):
@@ -28,12 +28,14 @@ class ZarrLoader(AbstractLoader):
             ) from exc
         self._path = Path(zarr_path)
         self._array = zarr.open_array(str(self._path), mode="r")
-        # Reading one row decodes its whole chunk: keep a window of rows around
-        # the last one read, so a sequential pass decodes each chunk once.
+        # Reading one row decodes its whole chunk: keep the rows of the chunk of
+        # the last one read, so a sequential pass decodes each chunk once and a
+        # random one never decodes more than the chunk asked for.
         row_bytes = max(1, int(np.prod(self._array.shape[1:], dtype=np.int64))) * (
             self._array.dtype.itemsize
         )
-        self._window_rows = max(1, _WINDOW_BYTES // row_bytes)
+        chunk_rows = int(self._array.chunks[0]) if self._array.ndim else 1
+        self._window_rows = max(1, min(chunk_rows, _WINDOW_BYTES // row_bytes))
         self._window: tuple[int, np.ndarray] | None = None
 
     def __getstate__(self):  # the window is rebuilt in each process

@@ -64,9 +64,9 @@ class _Handle:
 
     def dataset(self, name: str):
         """The array ``name``, looked up once per open handle."""
+        f = self()  # first: after a fork it reopens the file and drops the cache
         found = self._datasets.get(name)
         if found is None:
-            f = self()
             if name not in f:
                 raise KeyError(f"{self.path.name} has no array '{name}'")
             found = self._datasets[name] = f[name]
