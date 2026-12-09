@@ -26,7 +26,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import yaml
 
-from apairo.core.config import CONFIG_DIR, SCHEMA_VERSION, safe_config_name
+from apairo.core.config import (
+    CONFIG_DIR,
+    SCHEMA_VERSION,
+    ConfigError,
+    config_lock,
+    safe_config_name,
+)
 from apairo.core.interpolator import Interpolator
 
 if TYPE_CHECKING:
@@ -56,6 +62,28 @@ def read_views(seq_dir: str | Path) -> dict[str, dict]:
         return {}  # `check` reports it (verify_views)
     views = data.get("views") if isinstance(data, dict) else None
     return views if isinstance(views, dict) else {}
+
+
+def _registry_for_update(seq_dir: Path) -> dict[str, dict]:
+    """The registry a ``persist`` is about to rewrite. Unlike :func:`read_views`,
+    a registry that exists but cannot be read is an error, not an empty one:
+    rewriting it would drop every view it listed."""
+    path = _registry_path(seq_dir)
+    if path.is_file():
+        try:
+            data = yaml.safe_load(path.read_text()) or {}
+        except yaml.YAMLError as exc:
+            raise ConfigError(
+                f"{path} is not valid YAML ({getattr(exc, 'problem', exc)}); "
+                f"persisting would replace the views it lists. Fix or delete it, "
+                f"then persist again."
+            ) from None
+        if not isinstance(data, dict) or not isinstance(data.get("views", {}), dict):
+            raise ConfigError(
+                f"{path} is not a views registry; persisting would replace it. "
+                f"Fix or delete it, then persist again."
+            )
+    return read_views(seq_dir)
 
 
 def _real_names(dataset: Any) -> dict[str, str]:
@@ -172,52 +200,57 @@ def persist_view(view: SynchronizedView, name: str, *, overwrite: bool = False) 
             f"synchronized on a {type(parent).__name__}."
         )
     seq_dir = _sequence_dir(parent)
-    views = read_views(seq_dir)
-    if name in views and not overwrite:
-        raise FileExistsError(
-            f"A view named '{name}' is already persisted in {seq_dir}. Pass "
-            f"overwrite=True to replace it, or load it with load_view('{name}')."
+    # The registry lists every view: read, check and written back as one step,
+    # so two views persisted at once do not lose each other's entry.
+    with config_lock(seq_dir):
+        views = _registry_for_update(seq_dir)
+        if name in views and not overwrite:
+            raise FileExistsError(
+                f"A view named '{name}' is already persisted in {seq_dir}. Pass "
+                f"overwrite=True to replace it, or load it with load_view('{name}')."
+            )
+
+        keys = list(view._keys)
+        # Stored under the directories' real names: an alias is how a channel is
+        # shown, and may change without changing the data.
+        to_real = _real_names(parent)
+        real = {key: to_real.get(key, key) for key in keys}
+        arrays = {"reference_timestamps": np.asarray(view._ref_timestamps, dtype=float)}
+        for i, key in enumerate(keys):
+            arrays[f"index_{i}"] = np.asarray(view._index_map[key], dtype=np.int64)
+        rel = Path(VIEWS_DIR) / f"{name}.npz"
+        target = seq_dir / CONFIG_DIR / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(target, **arrays)  # type: ignore[arg-type]
+
+        views[name] = {
+            "file": rel.as_posix(),
+            "reference": None
+            if view._reference is None
+            else to_real.get(view._reference, view._reference),
+            "method": {
+                real[key]: _strategy_spec(view._strategies[key]) for key in keys
+            },
+            # A single bound is stored as a number, as 0.9 did; a bound per
+            # channel as a mapping, under the real names.
+            "tolerance": _renamed_tolerance(view._tolerance, to_real),
+            "frames": len(view),
+            "sources": {
+                real[key]: {
+                    "frames": len(parent.loaders[key]),
+                    "clock": clock_fingerprint(view._channel_ts[key]),
+                }
+                for key in keys
+            },
+            "created": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        # Atomically, like the other sidecars: the registry lists every view.
+        registry = _registry_path(seq_dir)
+        tmp = registry.with_name(f".{registry.name}.tmp")
+        tmp.write_text(
+            yaml.safe_dump({"version": SCHEMA_VERSION, "views": views}, sort_keys=False)
         )
-
-    keys = list(view._keys)
-    # Stored under the directories' real names: an alias is how a channel is
-    # shown, and may change without changing the data.
-    to_real = _real_names(parent)
-    real = {key: to_real.get(key, key) for key in keys}
-    arrays = {"reference_timestamps": np.asarray(view._ref_timestamps, dtype=float)}
-    for i, key in enumerate(keys):
-        arrays[f"index_{i}"] = np.asarray(view._index_map[key], dtype=np.int64)
-    rel = Path(VIEWS_DIR) / f"{name}.npz"
-    target = seq_dir / CONFIG_DIR / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(target, **arrays)  # type: ignore[arg-type]
-
-    views[name] = {
-        "file": rel.as_posix(),
-        "reference": None
-        if view._reference is None
-        else to_real.get(view._reference, view._reference),
-        "method": {real[key]: _strategy_spec(view._strategies[key]) for key in keys},
-        # A single bound is stored as a number, as 0.9 did; a bound per
-        # channel as a mapping, under the real names.
-        "tolerance": _renamed_tolerance(view._tolerance, to_real),
-        "frames": len(view),
-        "sources": {
-            real[key]: {
-                "frames": len(parent.loaders[key]),
-                "clock": clock_fingerprint(view._channel_ts[key]),
-            }
-            for key in keys
-        },
-        "created": datetime.now(UTC).isoformat(timespec="seconds"),
-    }
-    # Atomically, like the other sidecars: the registry lists every view.
-    registry = _registry_path(seq_dir)
-    tmp = registry.with_name(f".{registry.name}.tmp")
-    tmp.write_text(
-        yaml.safe_dump({"version": SCHEMA_VERSION, "views": views}, sort_keys=False)
-    )
-    tmp.replace(registry)
+        tmp.replace(registry)
     return target
 
 
