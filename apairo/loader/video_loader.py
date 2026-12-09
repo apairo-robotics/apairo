@@ -102,7 +102,7 @@ class VideoReader:
         """Refuse a file whose packet timestamps differ from its decoded frames'
         (H.264 with B-frames in an AVI): frames could not be matched by pts."""
         container, stream = self._open()
-        for k, frame in zip(range(probe), container.decode(stream)):
+        for k, frame in zip(range(probe), container.decode(stream), strict=False):
             if frame.pts != self.pts[k]:
                 raise ValueError(
                     f"{self._source if isinstance(self._source, (str, Path)) else 'the video'}: "
