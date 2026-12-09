@@ -743,3 +743,58 @@ def test_root_of_declared_only_sequences(tmp_path):
     ds = RawDataset(root, keys=["rows"])
     assert ds.sequence_ids == ["demo_a", "demo_b"]
     assert len(ds) == 6
+
+
+def _suffixed_sequence(seq):
+    from apairo.core.config import register_raw_channel
+
+    d = seq / "velodyne"
+    d.mkdir(parents=True)
+    for i in range(2):
+        for tag in ("", "_intensity", "_raw_intensity"):
+            np.save(d / f"{i:06d}{tag}.npy", np.zeros(3, np.float32))
+    np.savetxt(d / "timestamps.txt", np.arange(2.0))
+    (d / "notes_intensity.txt").write_text("keep")
+    register_raw_channel(seq, "velodyne", "npys")
+    register_raw_channel(
+        seq, "velodyne_intensity", "npys", directory="velodyne", suffix="intensity"
+    )
+    register_raw_channel(
+        seq,
+        "velodyne_raw_intensity",
+        "npys",
+        directory="velodyne",
+        suffix="raw_intensity",
+    )
+    return d
+
+
+def test_purge_of_a_suffixed_channel_keeps_what_it_does_not_own(tmp_path):
+    """Review 2026-12-09: purging ``intensity`` removes only its own frames, not
+    ``raw_intensity`` frames nor user files ending in ``_intensity``."""
+    from apairo.core.config import remove_channel
+
+    d = _suffixed_sequence(tmp_path / "seq")
+    remove_channel(tmp_path / "seq", "velodyne_intensity", data=True)
+    left = sorted(p.name for p in d.iterdir())
+    assert "000000_intensity.npy" not in left
+    assert "000000_raw_intensity.npy" in left
+    assert "notes_intensity.txt" in left
+
+
+def test_purge_of_a_base_channel_refuses_while_suffixed_ones_share_it(tmp_path):
+    """Review 2026-12-09: purging a base channel must not delete the files of the
+    suffixed sub-channels declared in its directory; it refuses and names them."""
+    from apairo.core.config import channel_dependents, read_config, remove_channel
+
+    seq = tmp_path / "seq"
+    d = _suffixed_sequence(seq)
+    channels = read_config(seq)["channels"]
+    assert channel_dependents(channels, "velodyne") == [
+        "velodyne_intensity",
+        "velodyne_raw_intensity",
+    ]
+    with pytest.raises(ValueError, match="velodyne_intensity"):
+        remove_channel(seq, "velodyne", data=True)
+    assert (d / "000000_intensity.npy").exists()
+    assert "velodyne" in read_config(seq)["channels"]

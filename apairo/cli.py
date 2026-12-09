@@ -1340,7 +1340,7 @@ def cmd_channel_remove(args: argparse.Namespace) -> int:
     if dependents:
         print(
             f"warning: '{args.channel}' is still referenced by "
-            f"{', '.join(sorted(dependents))} (timestamps_from/sources).",
+            f"{', '.join(sorted(dependents))} (timestamps_from/sources/shared directory).",
             file=sys.stderr,
         )
     if is_raw:
