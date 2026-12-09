@@ -189,6 +189,10 @@ class _ChannelDeclaration:
 _UNDECLARED = _ChannelDeclaration()
 
 
+class NoNewChannels(ValueError):
+    """``init(merge=True)`` found nothing to add to an initialised sequence."""
+
+
 class AsyncLayoutDataset(AbstractDataset):
     r"""Abstract *asynchronous layout* loader (one subdirectory per channel).
 
@@ -516,7 +520,7 @@ class AsyncLayoutDataset(AbstractDataset):
                 added += 1
             if added == 0:
                 detail = f" (checked: {raw_keys})" if raw_keys else ""
-                raise ValueError(
+                raise NoNewChannels(
                     f"No new recognizable channels found in '{directory}'{detail}."
                 )
             return directory / CONFIG_DIR / CHANNELS_FILE

@@ -23,12 +23,14 @@ or by re-running ``apairo init`` (which re-scans and merges).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import sys
 import warnings
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import numpy as np
 import yaml
@@ -60,7 +62,11 @@ from apairo.core.keys import epoch_unit
 from apairo.core.naming import channel_frame_files
 from apairo.core.profiled_dataset import ProfiledDataset
 from apairo.core.views import read_views, verify_views
-from apairo.dataset.async_layout.dataset import _bare_channel_entries, _detect_loader
+from apairo.dataset.async_layout.dataset import (
+    NoNewChannels,
+    _bare_channel_entries,
+    _detect_loader,
+)
 from apairo.dataset.raw import RawDataset
 from apairo.dataset.raw.dataset import (
     _is_dataset_root,
@@ -411,12 +417,19 @@ def _seq_info(seq_dir: Path, declare: Path | None = None) -> dict:
         k: _channel_detail(seq_dir, k, _with_owner_latency(k, v, cfg), cache)
         for k, v in sorted(cfg.items())
     }
+    # A directory a declared channel reads (renamed by an alias, say) is tracked.
+    read = {m.get("directory", k) for k, m in cfg.items() if isinstance(m, dict)}
     untracked = {
-        u: _channel_detail(seq_dir, u, None) for u in _untracked_channels(seq_dir)
+        u: _channel_detail(seq_dir, u, None)
+        for u in _untracked_channels(seq_dir)
+        if u not in read
     }
     starts = [c["span"][0] for c in {**channels, **untracked}.values() if c["span"]]
     if initialized:
-        issues = verify_config(seq_dir)
+        names = {
+            a for m in cfg.values() if isinstance(m, dict) and (a := m.get("alias"))
+        }
+        issues = verify_config(seq_dir, declared=[*cfg, *names])
         loaded = cfg
     else:
         # No .apairo: loading registers the channels it detects (in memory on a
@@ -427,6 +440,8 @@ def _seq_info(seq_dir: Path, declare: Path | None = None) -> dict:
     issues += verify_declaration(declaration_path(seq_dir), seq_dir)
     issues += _clock_coverage_issues(seq_dir, loaded, cache)
     issues += verify_views(seq_dir)
+    if not issues and (refusal := _load_refusal(seq_dir, declare)):
+        issues.append(refusal)
     return {
         "channels": channels,
         "untracked": untracked,
@@ -968,11 +983,50 @@ def _check_issues(path: Path, declare: Path | None = None) -> list[str] | None:
     if status.get("kind") == "root":
         for d in _sequence_dirs(path):
             issues += [f"{d.name}: {i}" for i in verify_calibration(d)]
+    if status.get("kind") == "root":
+        issues += _root_declaration_issues(path)
     if not issues:
         refusal = _load_refusal(path, declare)
         if refusal is not None:
             issues.append(refusal)
     return issues
+
+
+@contextlib.contextmanager
+def _writing_nothing():
+    """Open datasets as on a read-only mount: no sidecar gets written."""
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("read-only")
+
+    with (
+        mock.patch("apairo.core.configurable_dataset.config_lock", refuse),
+        mock.patch("apairo.core.configurable_dataset.logger.warning"),
+    ):
+        yield
+
+
+def _root_declaration_issues(root: Path) -> list[str]:
+    """Channels a declaration at the dataset root names that no sequence holds:
+    the declaration applies per sequence, and silently skips such a channel."""
+    if not declaration_exists(root):
+        return []
+    try:
+        declared = read_declaration(declaration_path(root))
+    except ValueError:  # reported by the declaration checks
+        return []
+    seqs = _sequence_dirs(root)
+    return [
+        f"{DECLARATION_FILE}: channel '{name}' is declared at the root but none of "
+        f"the {len(seqs)} sequence(s) ({', '.join(d.name for d in seqs)}) has "
+        f"'{directory}'; declare it in the sequence that holds it"
+        for name, meta in declared.items()
+        if isinstance(meta, dict)
+        and not meta.get("suffix")
+        and not any(
+            (d / (directory := meta.get("directory", name))).exists() for d in seqs
+        )
+    ]
 
 
 def _load_refusal(path: Path, declare: Path | None) -> str | None:
@@ -984,19 +1038,13 @@ def _load_refusal(path: Path, declare: Path | None) -> str | None:
     was found: a known issue is clearer than the exception it leads to.
 
     `check` writes nothing, and opening a directory that has no ``.apairo``
-    yet writes one: such a directory is not opened here (the checks above read
-    it as loading would)."""
+    yet writes one: it is opened with the write refused, as on a read-only
+    mount (loading then keeps its detection in memory)."""
     profiled = _profiled_status_class(path)
-    if profiled is not None:
-        initialised = config_exists(path)
-    else:
-        # No sequence found here: a directory read only through --declare.
-        sequences = [path] if _is_sequence(path) else _sequence_dirs(path)
-        initialised = bool(sequences) and all(config_exists(d) for d in sequences)
-    if not initialised:
+    if profiled is not None and not config_exists(path):
         return None
     try:
-        with warnings.catch_warnings():
+        with warnings.catch_warnings(), _writing_nothing():
             warnings.simplefilter("ignore")
             if profiled is not None:
                 profiled(path)
@@ -1104,11 +1152,28 @@ def _declare_key_hint(channel_dir: Path, fmt: Format) -> str | None:
         )
     n, unit = epoch_unit(m.group(1))
     pattern = "(\\d+)" + re.escape(m.group(2)) + "$"
+    if unit is not None and _is_counter(stems, m.group(2)):
+        unit = None
     if unit is None:
         return f"    # key: {{name: '{pattern}'}}   # index parsed from the stems"
     return (
         f"    key: {{name: '{pattern}', units: [{unit}]}}"
         f"   # {n}-digit epoch guessed from the stems -- verify"
+    )
+
+
+def _is_counter(stems: list[str], tail: str) -> bool:
+    """Whether the trailing numbers of *stems* are a frame index, not a date:
+    zero-padded below their width (``0000000004``) or consecutive integers."""
+    runs = [re.search(r"(\d+)" + re.escape(tail) + "$", s) for s in stems]
+    digits = [r.group(1) for r in runs if r is not None]
+    if len(digits) != len(stems):
+        return False
+    if int(digits[0]) < 10 ** (len(digits[0]) - 1):
+        return True
+    values = sorted(int(d) for d in digits)
+    return len(values) > 1 and all(
+        b - a == 1 for a, b in zip(values, values[1:], strict=False)
     )
 
 
@@ -1170,8 +1235,13 @@ def cmd_declare(args: argparse.Namespace) -> int:
         fmt = get_format(loader)
         try:
             lines += fmt.declare_hints(d, location)
-        except Exception:
-            pass  # a hint is a convenience; a channel that does not parse gets none
+        except Exception as exc:
+            # A hint is a convenience, but its failure is the plugin author's to see.
+            print(
+                f"apairo declare: format '{loader}' failed to hint channel "
+                f"'{name}' ({type(exc).__name__}: {exc}); no hint written.",
+                file=sys.stderr,
+            )
         key_hint = _declare_key_hint(d, fmt)
         if key_hint:
             lines.append(key_hint)
@@ -1242,8 +1312,18 @@ def cmd_init(args: argparse.Namespace) -> int:
         written = cls.init(
             path, merge=not args.force, overwrite=args.force, name=args.name, **extra
         )
+    except NoNewChannels:
+        print(f"'{path}' is already up to date: no new channel to register.")
+        return 0
     except (FileNotFoundError, ValueError, FileExistsError) as exc:
         print(f"init failed: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(
+            f"init failed: cannot write in '{path}' ({exc}). Run it on a writable "
+            f"copy; loading the dataset needs no init, it keeps its registry in memory.",
+            file=sys.stderr,
+        )
         return 1
     rel = written.relative_to(path) if written.is_relative_to(path) else written
     print(f"wrote {rel}  (as {cls.__name__})")

@@ -298,7 +298,12 @@ class CsvFormat(Format):
         except Exception:
             return [homework]
         names = data.columns or []
-        candidates = [i for i, n in enumerate(names) if n.lower() in _CLOCK_COLUMNS]
+        # `rostopic echo -p` heads its clock `%time`; a ROS field is dotted.
+        candidates = [
+            i
+            for i, n in enumerate(names)
+            if n.lstrip("%# ").lower().rsplit(".", 1)[-1] in _CLOCK_COLUMNS
+        ]
         if not candidates:
             return [homework]
         i = candidates[0]

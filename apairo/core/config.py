@@ -7,6 +7,7 @@ import tempfile
 import time
 import warnings
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -327,7 +328,8 @@ def _verify_key_order(key: str, meta: dict, storage_dir: Path) -> list[str]:
                         f"channel '{key}': 'key.file' {spec['file']!r} not found in "
                         f"{storage_dir}"
                     )
-        if (storage_dir / "timestamps.txt").is_file():
+        reads_it = isinstance(spec, dict) and spec.get("file") == "timestamps.txt"
+        if (storage_dir / "timestamps.txt").is_file() and not reads_it:
             out.append(
                 f"channel '{key}': 'key' overrides the timestamps.txt present in "
                 f"{storage_dir}, which is ignored"
@@ -1384,7 +1386,7 @@ def register_intrinsics(
     _write_yaml(path, data)
 
 
-def verify_config(root_dir: str | Path) -> list[str]:
+def verify_config(root_dir: str | Path, declared: Iterable[str] = ()) -> list[str]:
     """Check ``.apairo/channels.yaml`` for inconsistencies.
 
     Returns a list of human-readable issue strings.  An empty list means the
@@ -1404,6 +1406,9 @@ def verify_config(root_dir: str | Path) -> list[str]:
     Args:
         root_dir: Dataset root (or sequence) directory that contains
             ``.apairo/channels.yaml``.
+        declared: Channel names the registry does not list but loading
+            provides (declared in a declaration file); with the aliases of
+            the registry, they are valid ``sources`` / ``timestamps_from``.
 
     Returns:
         List of issue strings.  Empty list -> config is consistent.
@@ -1444,6 +1449,12 @@ def verify_config(root_dir: str | Path) -> list[str]:
                 f"({', '.join(holders)}) is deprecated -- {why}; delete those lines"
             )
 
+    known = set(channels) | set(declared)
+    known |= {
+        m["alias"]
+        for m in channels.values()
+        if isinstance(m, dict) and isinstance(m.get("alias"), str)
+    }
     for key, meta in channels.items():
         if not isinstance(meta, dict):
             issues.append(f"Channel '{key}': entry is not a mapping")
@@ -1518,14 +1529,14 @@ def verify_config(root_dir: str | Path) -> list[str]:
         issues += _verify_key_order(key, meta, storage_dir)
 
         ts_from = meta.get("timestamps_from")
-        if ts_from and ts_from not in channels:
+        if ts_from and ts_from not in known:
             issues.append(
                 f"Channel '{key}': timestamps_from='{ts_from}' "
                 f"is not declared in channels"
             )
 
         for src in meta.get("sources", []):
-            if src not in channels:
+            if src not in known:
                 issues.append(
                     f"Channel '{key}': source '{src}' is not declared in channels"
                 )
