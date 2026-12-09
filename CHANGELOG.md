@@ -143,6 +143,51 @@ review of 2026-12-09; each has a test built from its reproduction:
   reproducing the link, so the export never holds a link that dangles or
   points out of it.
 
+Crashes on plausible input, from the same review:
+
+- `video`: an MP4 cut without re-encoding (edit list) no longer counts its
+  hidden pre-roll packets, so its length, clock and first frames match what a
+  player shows.
+- `video`: a `VideoReader` shared by several threads serializes its reads,
+  instead of corrupting memory and crashing the process.
+- `video`: a DataLoader worker forked after the parent decoded frames no
+  longer blocks forever (the inherited decoder is kept alive, the cyclic
+  collector frozen in the child, and frames scaled with one thread).
+- `TarImageWriter` reads a 3-D array whose last axis is not 1, 3 or 4 as a
+  stack of mono frames `(N, H, W)`, and drops a trailing axis of size 1 before
+  PIL; the MNT export of a mono camera no longer crashes.
+- hdf5 channels no longer hold a file descriptor per recording from
+  construction: metadata and clock arrays are read through short-lived
+  handles, so a root of thousands of demonstrations opens (r10: +0
+  descriptors, opens under RLIMIT_NOFILE=64).
+- `BINLoader`, `IMGLoader` and `PCDLoader` ignore AppleDouble `._xxx` files
+  when listing a directory themselves, like `Format.data_files`.
+- `timestamps_from` resolves borrowed clocks through a chain of any depth
+  whatever the channel names, opens an unrequested source for its clock only
+  (it no longer appears in `timestamps`), and reports a cycle as an error.
+- A channel whose clock is borrowed with `timestamps_from` from a source
+  declaring a `key:` now opens on its own (`keys=['labels']`) instead of
+  raising KeyError.
+- Frame names `<sec>_<ms>` with an unpadded millisecond field (`100_5`,
+  `100_105`) are ordered numerically on every captured group, so loading with
+  `scale`/`units` no longer fails with "keys are not non-decreasing".
+- Opening a profiled dataset on derived channels only (`keys=["ground"]`, or a
+  preprocessor whose inputs are all derived) no longer raises `KeyError` when
+  the profile's clock source is on disk.
+- `remove_channel(..., data=True)` on a profiled dataset now deletes the data
+  of a preprocessed channel instead of dropping its declaration, raising
+  `KeyError` and leaving the files on disk.
+- `WindowView` now exposes `keys` (the parent's channels, read-only), so
+  `.keys`, `concat()`, `join()` and `filter().keys` work on a windowed view
+  instead of raising `AttributeError`.
+- `apairo declare` writes channel names (and `directory`/`array_file`) that
+  YAML would read as non-strings (`0`, `2011_09_26`, `yes`) or that are non-
+  ASCII as quoted ASCII-safe strings, and writes the file as UTF-8, so the
+  scaffold reads back and loads in any locale.
+- `RawDataset` keeps a root a root when a stray folder of bare files (e.g.
+  `calib/K.npy`) sits beside its sequences, instead of reading it as a
+  sequence and leaving a blocking `channels.yaml`.
+
 ## [0.11.0] - 2026-11-11
 
 ### Added
