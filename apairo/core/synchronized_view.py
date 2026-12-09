@@ -42,6 +42,13 @@ def _is_duration(value: Any) -> bool:
     return math.isfinite(value) and bool(value >= 0)
 
 
+def _tolerance_limit(tolerance: float, *stamps: np.ndarray) -> np.ndarray:
+    """``tolerance`` widened by a few ulp of the stamps compared, so a gap that
+    is exactly the tolerance on paper is kept whatever the float rounding."""
+    mag = np.maximum.reduce([np.abs(s) for s in stamps])
+    return tolerance + 4 * np.spacing(mag)
+
+
 def _caller_depth() -> int:
     """Stack level of the first frame outside apairo, for a warning raised in
     :func:`warn_steps_not_synchronized` to point at the user's call."""
@@ -395,7 +402,8 @@ class SynchronizedView(AbstractDataset):
             # bracketed: an event at or before the tick, and one at or after
             valid = (latest >= 0) & (ts[i1] >= ref_ts)
             if tolerance is not None:
-                valid &= np.maximum(ref_ts - ts[i0], ts[i1] - ref_ts) <= tolerance
+                gap = np.maximum(ref_ts - ts[i0], ts[i1] - ref_ts)
+                valid &= gap <= _tolerance_limit(tolerance, ts[i0], ts[i1], ref_ts)
             return np.stack([i0, i1], axis=1), valid
 
         if callable(strat):
@@ -429,7 +437,8 @@ class SynchronizedView(AbstractDataset):
             valid = valid | (paired >= 0)
         idx = np.clip(idx, 0, len(ts) - 1)
         if tolerance is not None:
-            valid = valid & (np.abs(ts[idx] - ref_ts) <= tolerance)
+            gap = np.abs(ts[idx] - ref_ts)
+            valid = valid & (gap <= _tolerance_limit(tolerance, ts[idx], ref_ts))
         return idx, valid
 
     # ------------------------------------------------------------- properties
