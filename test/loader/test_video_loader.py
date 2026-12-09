@@ -169,7 +169,7 @@ def test_avi_with_bframes_is_refused(tmp_path):
         for packet in stream.encode():
             out.mux(packet)
     with pytest.raises(ValueError, match="B-frames"):
-        VideoReader(path)
+        VideoReader(path)[0]  # checked at the first read, not at open
 
 
 def test_mp4_cut_without_reencoding_skips_the_discarded_preroll(tmp_path):
@@ -244,3 +244,72 @@ def test_forked_child_keeps_the_inherited_container_alive(video_dir):
         p.kill()
     assert not hung, "the forked child hung"
     assert q.get(timeout=5)
+
+
+def test_reformat_without_threads_argument_still_reads(video_dir, monkeypatch):
+    """Review 2026-12-09, relecture 0.11.1: a PyAV whose reformat lacks `threads`."""
+    from apairo.loader import video_loader
+
+    monkeypatch.setattr(video_loader, "_REFORMAT_THREADS", True)
+    reader = VideoReader(video_dir / "camera.mp4")
+    expected = reader[1]
+
+    class Old:
+        pts = int(reader.pts[1])
+
+        def reformat(self, format):
+            class Out:
+                def to_ndarray(self_):
+                    return expected
+
+            return Out()
+
+    reader[0]
+    reader._decoder = iter([Old()])
+    assert np.array_equal(reader[1], expected)
+    assert video_loader._REFORMAT_THREADS is False
+
+
+def test_opening_a_reader_decodes_nothing(video_dir, monkeypatch):
+    """Review 2026-12-09, relecture 0.11.1: the pts check waits for the first read."""
+    calls = []
+    orig = VideoReader._check_pts
+    monkeypatch.setattr(
+        VideoReader, "_check_pts", lambda self, *a: calls.append(1) or orig(self, *a)
+    )
+    reader = VideoReader(video_dir / "camera.mp4")
+    assert not calls
+    reader[0]
+    reader[1]
+    assert len(calls) == 1
+
+
+def test_gc_freeze_hook_is_registered_by_the_first_open(video_dir):
+    """Review 2026-12-09, relecture 0.11.1: importing apairo must not freeze the
+    collector of every forked child."""
+    import os
+    import subprocess
+    import sys
+
+    if not hasattr(os, "fork"):
+        pytest.skip("needs fork")
+    code = (
+        "import gc, os, sys\n"
+        "def frozen():\n"
+        "    r, w = os.pipe()\n"
+        "    if os.fork() == 0:\n"
+        "        os.write(w, str(gc.get_freeze_count()).encode()); os._exit(0)\n"
+        "    os.wait(); return int(os.read(r, 20))\n"
+        "bare = frozen()\n"
+        "from apairo.loader.video_loader import VideoReader\n"
+        "imported = frozen()\n"
+        "VideoReader(sys.argv[1])[0]\n"
+        "print(imported == bare, frozen() > bare)\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(video_dir / "camera.mp4")],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert out.split() == ["True", "True"]
