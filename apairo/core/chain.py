@@ -689,6 +689,7 @@ def _build(
             warnings.filterwarnings(
                 "ignore", message="synchronize\\(\\) without reference picked"
             )
+            warnings.filterwarnings("ignore", message="Channel .* is not in method=")
             built = ins[0].synchronize(**kwargs)
     else:
         method = getattr(ins[0], node.op)

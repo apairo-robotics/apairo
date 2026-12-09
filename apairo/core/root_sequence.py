@@ -222,16 +222,30 @@ class RootSequenceMixin(_MixinBase):
                 "sequence has its own time base. Synchronize sequences individually "
                 "(ds.sequences[i].synchronize(...)) and concat the results."
             )
-        from apairo.core.synchronized_view import warn_steps_not_synchronized
+        from apairo.core.synchronized_view import (
+            collect_dropped,
+            warn_dropped,
+            warn_steps_not_synchronized,
+        )
         from apairo.dataset.concat import SynchronizedSequences
 
         # The root's own steps: each sequence is synchronized from its stored
         # channels, like a single sequence is.
         warn_steps_not_synchronized(getattr(self, "_pipeline", None))
-        views = [
-            seq.synchronize(reference=reference, method=method, tolerance=tolerance)
-            for seq in self._sequences
-        ]
+        with collect_dropped() as dropped:
+            views = [
+                seq.synchronize(reference=reference, method=method, tolerance=tolerance)
+                for seq in self._sequences
+            ]
+        for key in dict.fromkeys(k for k, _, _ in dropped):
+            hits = [(c, n) for k, c, n in dropped if k == key]
+            warn_dropped(
+                key,
+                sum(c for c, _ in hits),
+                sum(n for _, n in hits),
+                len(hits),
+                stacklevel=3,
+            )
         picked = {v.reference for v in views}
         if reference is None and len(picked) > 1:
             warnings.warn(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import warnings
@@ -47,6 +48,34 @@ def _tolerance_limit(tolerance: float, *stamps: np.ndarray) -> np.ndarray:
     is exactly the tolerance on paper is kept whatever the float rounding."""
     mag = np.maximum.reduce([np.abs(s) for s in stamps])
     return tolerance + 4 * np.spacing(mag)
+
+
+_drop_sink: list[tuple[str, int, int]] | None = None
+
+
+@contextlib.contextmanager
+def collect_dropped():
+    """Gather what the views built inside would warn about dropped frames, so a
+    root can warn once per channel instead of once per sequence."""
+    global _drop_sink
+    outer, _drop_sink = _drop_sink, []
+    try:
+        yield _drop_sink
+    finally:
+        _drop_sink = outer
+
+
+def warn_dropped(
+    key: str, count: int, n: int, sequences: int, *, stacklevel: int
+) -> None:
+    where = f" across {sequences} sequences" if sequences > 1 else ""
+    warnings.warn(
+        f"Channel {key!r} is not in method= (default 'previous', no tolerance) "
+        f"and drops {count} of {n} reference frames{where}. List it in "
+        f"method= and tolerance=, or select the channels you need first.",
+        UserWarning,
+        stacklevel=stacklevel,
+    )
 
 
 def _caller_depth() -> int:
@@ -212,7 +241,7 @@ class SynchronizedView(AbstractDataset):
                     UserWarning,
                     stacklevel=_caller_depth(),
                 )
-        self._warn_dropped(dropped, method, len(ref_ts))
+        self._warn_dropped(dropped, method, tolerance, len(ref_ts))
 
         keep = np.where(valid)[0]
         self._parent = parent
@@ -275,20 +304,22 @@ class SynchronizedView(AbstractDataset):
     # ------------------------------------------------------------- resolution
 
     @staticmethod
-    def _warn_dropped(dropped: dict[str, int], method, n: int) -> None:
-        """Warn when a channel left out of *method* drops many reference ticks."""
-        if not isinstance(method, dict):
+    def _warn_dropped(dropped: dict[str, int], method, tolerance, n: int) -> None:
+        """Warn when a channel left out of *method* drops many reference ticks.
+        A channel the user bounds on purpose -- a scalar *tolerance*, or one
+        named in a dict -- is not left out. Under :func:`collect_dropped` the
+        counts are handed to the root, which warns once per channel."""
+        if not isinstance(method, dict) or (
+            tolerance is not None and not isinstance(tolerance, dict)
+        ):
             return
+        named = tolerance or {}
         for key, count in dropped.items():
-            if key not in method and count and count * 10 >= n:
-                warnings.warn(
-                    f"Channel {key!r} is not in method= (default 'previous', no "
-                    f"tolerance) and drops {count} of {n} reference frames. List "
-                    f"it in method= and tolerance=, or select the channels you "
-                    f"need first.",
-                    UserWarning,
-                    stacklevel=_caller_depth(),
-                )
+            if key not in method and key not in named and count and count * 10 >= n:
+                if _drop_sink is not None:
+                    _drop_sink.append((key, count, n))
+                else:
+                    warn_dropped(key, count, n, 1, stacklevel=_caller_depth())
 
     @staticmethod
     def _resolve_strategies(method, keys: list[str]) -> dict[str, ChannelStrategy]:
@@ -455,6 +486,7 @@ class SynchronizedView(AbstractDataset):
         else:  # nearest -- either side; ties favour the earlier event
             prev = np.clip(latest, 0, len(ts) - 1)
             nxt = np.clip(right, 0, len(ts) - 1)
+            nxt = np.searchsorted(ts, ts[nxt], side="right") - 1  # last of a stamp
             idx = np.where(
                 np.abs(ts[prev] - ref_ts) <= np.abs(ts[nxt] - ref_ts),
                 prev,
