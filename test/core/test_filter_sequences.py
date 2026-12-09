@@ -143,3 +143,51 @@ def test_cache_on_cached_logs_warning(ds, caplog):
         cached2 = cached.cache()
     assert "already-cached" in caplog.text
     assert len(cached2) == len(ds)
+
+
+def _root(base, name, seqs):
+    from apairo.dataset.raw import RawDataset
+
+    root = base / name
+    for s in seqs:
+        (root / s / "a").mkdir(parents=True)
+        np.save(root / s / "a" / "000000.npy", np.zeros(2))
+        (root / s / "a" / "timestamps.txt").write_text("0.0\n1.0\n")
+    return RawDataset(root)
+
+
+def test_concat_sorts_sequences_numerically(tmp_path):
+    """Friction F-08, cas concrets 2026-12-09."""
+    one = _root(tmp_path, "one", ["demo_0", "demo_10", "demo_2"])
+    assert one.sequence_ids == ["demo_0", "demo_2", "demo_10"]
+
+
+def test_concat_qualifies_clashing_sequence_names(tmp_path, monkeypatch):
+    """Review 2026-12-09, relecture: two tasks both in demo_0 still concat."""
+    lift = _root(tmp_path, "lift", ["demo_0", "demo_1"])
+    can = _root(tmp_path, "can", ["demo_0", "demo_1"])
+    for both in (
+        lift.concat(can),
+        lift.synchronize(reference="a").concat(can.synchronize(reference="a")),
+    ):
+        ids = both.frame_sequence_ids
+        assert len(set(ids)) == 4 and "lift/demo_0" in ids
+        assert len(both.filter_sequences(["can/demo_1"])) == 2
+    # the same root, opened by a relative and by an absolute path, is one root
+    monkeypatch.chdir(tmp_path)
+    from apairo.dataset.raw import RawDataset
+
+    twice = lift.concat(RawDataset("lift"))
+    assert set(twice.frame_sequence_ids) == {"demo_0", "demo_1"}
+
+
+def test_init_keeps_the_natural_sequence_order(tmp_path):
+    """Review 2026-12-09, relecture: init must not reorder the sequences."""
+    from apairo.cli import main
+    from apairo.dataset.raw import RawDataset
+
+    root = _root(tmp_path, "r", ["demo_0", "demo_2", "demo_10"]).root_dir
+    before = RawDataset(root).sequence_ids
+    with pytest.raises(SystemExit):
+        main(["init", str(root)])
+    assert RawDataset(root).sequence_ids == before == ["demo_0", "demo_2", "demo_10"]

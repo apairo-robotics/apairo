@@ -109,6 +109,7 @@ flags are the points to check before deploying:
 | non-causal | A `synchronize` strategy needs a later event: `"next"`, `"nearest"`, an interpolator. Online, it adds latency. |
 | opaque | A sample-level step declares no channels: everything before it is kept. |
 | keeps state | The step depends on read order (`AccumulateFrames`): it behaves differently on a stream. |
+| not read by the chain | `synchronize` gave a `method` or `tolerance` to channels the outputs do not need. `on()` ignores them, so an unread channel no longer drops frames. |
 | reference resolved | `synchronize(reference=None)` picked the lowest-rate channel. The name is fixed, so another source uses the same clock. |
 | joins a second source | A `join()` brings a dataset that must also be available online. |
 | built directly | A view was built with its class rather than a dataset method: what is upstream of it is not inspected. |
@@ -125,6 +126,15 @@ with the same reference and strategies, `window` with the same reducer, and
 the steps registered on the original source are registered on the new one.
 Frame filters, caches and repeats are dropped, since they selected or
 repeated frames of the original data.
+
+`synchronize` is replayed on the channels the chain needs only
+(`channels_needed()`), as a live source subscribed to them would see. A
+channel the chain does not read is not loaded and never drops a frame: its
+`method` and `tolerance` are ignored, and the summary names such channels
+(`⚠ synchronize: cam, pose -- not read by the chain: .on() ignores their
+method/tolerance`). A recording that holds more channels than needed then
+gives the frames of that live source, which may be more than the training
+view had.
 
 ```python
 other = RawDataset(other_root, keys=["lidar", "pose"])
@@ -154,14 +164,18 @@ predictions = chain.on(source)
 
 The file is a JSON declaration, not a pickle: for each step, the import path
 of its class and the values that rebuild it. Loading imports those classes
-and sets those values. It never runs code stored in the file, and it only
-imports from apairo, its satellites, and the packages listed in `trusted=`:
-each name must be a class or a function defined in one of them, and each
-operation one of the dataset methods a chain records.
+and sets those values. It only imports from apairo, its satellites, and the
+packages listed in `trusted=`: each name must be a public class or a
+function defined at module level in one of them (no method, and no
+`_private` name outside the step libraries `apairo_transform` and
+`apairo_preprocess`), and each operation one of the dataset methods a chain records. The
+file never builds a dataset or a view: the data comes from `.on(source)`.
+The package versions it records are read from the installed metadata;
+loading never imports a name the file lists.
 
-A chain file still decides which trusted classes are built, and with which
-arguments. Load a chain as you would load a configuration file: from a
-source you know.
+A chain file still decides which trusted classes are built, with which
+arguments, and the steps it declares run on your data. Load a chain as you
+would run a script: from a source you trust.
 
 A step must be declarable:
 

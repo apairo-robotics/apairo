@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import warnings
@@ -40,6 +41,41 @@ def _is_duration(value: Any) -> bool:
     if not isinstance(value, (int, float, np.integer, np.floating)):
         return False
     return math.isfinite(value) and bool(value >= 0)
+
+
+def _tolerance_limit(tolerance: float, *stamps: np.ndarray) -> np.ndarray:
+    """``tolerance`` widened by a few ulp of the stamps compared, so a gap that
+    is exactly the tolerance on paper is kept whatever the float rounding."""
+    mag = np.maximum.reduce([np.abs(s) for s in stamps])
+    return tolerance + 4 * np.spacing(mag)
+
+
+_drop_sink: list[tuple[str, int, int]] | None = None
+
+
+@contextlib.contextmanager
+def collect_dropped():
+    """Gather what the views built inside would warn about dropped frames, so a
+    root can warn once per channel instead of once per sequence."""
+    global _drop_sink
+    outer, _drop_sink = _drop_sink, []
+    try:
+        yield _drop_sink
+    finally:
+        _drop_sink = outer
+
+
+def warn_dropped(
+    key: str, count: int, n: int, sequences: int, *, stacklevel: int
+) -> None:
+    where = f" across {sequences} sequences" if sequences > 1 else ""
+    warnings.warn(
+        f"Channel {key!r} is not in method= (default 'previous', no tolerance) "
+        f"and drops {count} of {n} reference frames{where}. List it in "
+        f"method= and tolerance=, or select the channels you need first.",
+        UserWarning,
+        stacklevel=stacklevel,
+    )
 
 
 def _caller_depth() -> int:
@@ -112,13 +148,21 @@ class SynchronizedView(AbstractDataset):
               deprecated alias);
             * ``"next"`` -- first event with ``t >= t_ref``;
             * ``"nearest"`` -- event closest in time to ``t_ref``, either
-              side (ties favour the earlier event);
+              side (ties between two stamps favour the earlier one; among
+              events sharing one stamp, the last is taken, as by
+              ``"previous"``; only ``"next"`` takes the first -- a channel
+              with repeated stamps raises a warning);
             * a **callable** ``(channel_ts, ref_ts) -> indices`` returning,
               for each reference tick, the event index to use (negative = no
               match, the frame is dropped);
             * an :class:`~apairo.core.interpolator.Interpolator` -- the value
               is synthesized at ``t_ref`` from the two bracketing events
               (continuous signals only: poses, IMU, commands).
+
+            A stamp the reference repeats (several frames under one stamp) is
+            paired row for row by every strategy but a callable: its k-th
+            repeat takes the channel's k-th event under that stamp, or the
+            last one when the channel has fewer.
         tolerance: Maximum ``|t - t_ref|`` in seconds, for every channel, or
             a dict mapping channel names to per-channel tolerances (unlisted
             channels, and channels mapped to ``None``, are unconstrained).
@@ -181,12 +225,23 @@ class SynchronizedView(AbstractDataset):
         index_map: dict[str, np.ndarray] = {}
         channel_ts: dict[str, np.ndarray] = {}
 
+        dropped: dict[str, int] = {}
         for key in keys:
             ts = np.asarray(parent_ts[key], dtype=float)
             channel_ts[key] = ts
             idx, ok = self._match(strategies[key], ts, ref_ts, tolerances[key])
             valid &= ok
             index_map[key] = idx
+            dropped[key] = int((~ok).sum())
+            if key != ref_name and len(ts) > 1 and (np.diff(ts) == 0).any():
+                warnings.warn(
+                    f"Channel {key!r} has repeated timestamps: 'previous' and "
+                    f"'nearest' match the last event of a repeated stamp, "
+                    f"'next' the first.",
+                    UserWarning,
+                    stacklevel=_caller_depth(),
+                )
+        self._warn_dropped(dropped, method, tolerance, len(ref_ts))
 
         keep = np.where(valid)[0]
         self._parent = parent
@@ -247,6 +302,24 @@ class SynchronizedView(AbstractDataset):
         return persist_view(self, name, overwrite=overwrite)
 
     # ------------------------------------------------------------- resolution
+
+    @staticmethod
+    def _warn_dropped(dropped: dict[str, int], method, tolerance, n: int) -> None:
+        """Warn when a channel left out of *method* drops many reference ticks.
+        A channel the user bounds on purpose -- a scalar *tolerance*, or one
+        named in a dict -- is not left out. Under :func:`collect_dropped` the
+        counts are handed to the root, which warns once per channel."""
+        if not isinstance(method, dict) or (
+            tolerance is not None and not isinstance(tolerance, dict)
+        ):
+            return
+        named = tolerance or {}
+        for key, count in dropped.items():
+            if key not in method and key not in named and count and count * 10 >= n:
+                if _drop_sink is not None:
+                    _drop_sink.append((key, count, n))
+                else:
+                    warn_dropped(key, count, n, 1, stacklevel=_caller_depth())
 
     @staticmethod
     def _resolve_strategies(method, keys: list[str]) -> dict[str, ChannelStrategy]:
@@ -365,8 +438,19 @@ class SynchronizedView(AbstractDataset):
         Returns ``(idx, valid)`` where ``idx`` has shape ``(N,)`` for matching
         strategies or ``(N, 2)`` (bracketing pair) for interpolators.
         """
+        left = np.searchsorted(ts, ref_ts, side="left")
         right = np.searchsorted(ts, ref_ts, side="right")
         latest = right - 1  # last event with t <= t_ref; -1 when none yet
+        # A stamp the reference repeats (several frames under one stamp) is
+        # paired row for row: its k-th repeat takes the channel's k-th event
+        # under that stamp (the last when there are fewer), so the reference
+        # itself and a channel on its clock match one to one.
+        first = np.searchsorted(ref_ts, ref_ts, side="left")
+        repeats = np.searchsorted(ref_ts, ref_ts, side="right") - first
+        rank = np.arange(len(ref_ts)) - first
+        paired = np.where(
+            (repeats > 1) & (right > left), np.minimum(left + rank, right - 1), -1
+        )
 
         if isinstance(strat, Interpolator):
             i0 = np.clip(latest, 0, len(ts) - 1)
@@ -374,10 +458,13 @@ class SynchronizedView(AbstractDataset):
             # exact matches collapse to a single index -- the stored value is
             # returned directly, the interpolator is never called
             i1 = np.where(ts[i0] == ref_ts, i0, i1)
+            i0 = np.where(paired >= 0, paired, i0)
+            i1 = np.where(paired >= 0, paired, i1)
             # bracketed: an event at or before the tick, and one at or after
             valid = (latest >= 0) & (ts[i1] >= ref_ts)
             if tolerance is not None:
-                valid &= np.maximum(ref_ts - ts[i0], ts[i1] - ref_ts) <= tolerance
+                gap = np.maximum(ref_ts - ts[i0], ts[i1] - ref_ts)
+                valid &= gap <= _tolerance_limit(tolerance, ts[i0], ts[i1], ref_ts)
             return np.stack([i0, i1], axis=1), valid
 
         if callable(strat):
@@ -394,11 +481,12 @@ class SynchronizedView(AbstractDataset):
             valid = latest >= 0
         elif strat == "next":
             # first event with t >= t_ref; len(ts) when none remains
-            idx = np.searchsorted(ts, ref_ts, side="left")
+            idx = left
             valid = idx < len(ts)
         else:  # nearest -- either side; ties favour the earlier event
             prev = np.clip(latest, 0, len(ts) - 1)
             nxt = np.clip(right, 0, len(ts) - 1)
+            nxt = np.searchsorted(ts, ts[nxt], side="right") - 1  # last of a stamp
             idx = np.where(
                 np.abs(ts[prev] - ref_ts) <= np.abs(ts[nxt] - ref_ts),
                 prev,
@@ -406,9 +494,13 @@ class SynchronizedView(AbstractDataset):
             )
             valid = np.ones(len(ref_ts), dtype=bool)
 
+        if not callable(strat):
+            idx = np.where(paired >= 0, paired, idx)
+            valid = valid | (paired >= 0)
         idx = np.clip(idx, 0, len(ts) - 1)
         if tolerance is not None:
-            valid = valid & (np.abs(ts[idx] - ref_ts) <= tolerance)
+            gap = np.abs(ts[idx] - ref_ts)
+            valid = valid & (gap <= _tolerance_limit(tolerance, ts[idx], ref_ts))
         return idx, valid
 
     # ------------------------------------------------------------- properties

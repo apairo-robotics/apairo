@@ -178,9 +178,11 @@ def test_an_installed_plugin_is_a_channel_like_any_other(tmp_path, plugins, caps
 
     code, out = _cli(["init", str(seq)], capsys)
     assert code in (0, None), out
-    code, out = _cli(["check", str(seq), "--json"], capsys)
-    assert code == 1
-    assert any("'lidar': no clock" in i for i in json.loads(out)["issues"])
+    # Detected, not declared, no clock: set aside while 'cam' loads.
+    with pytest.warns(UserWarning, match="'lidar'.*no clock"):
+        assert RawDataset(seq).keys == ["cam"]
+    with pytest.raises(ValueError, match="No timestamps.txt for 'lidar'"):
+        RawDataset(seq, keys=["lidar", "cam"])
 
     _cli(["declare", str(seq)], capsys)
     declaration = (seq / "apairo.yaml").read_text()
@@ -432,14 +434,18 @@ def test_a_format_needs_a_plain_name(plugins):
         register_format(Spaced)
 
 
-def test_a_broken_plugin_is_skipped_with_a_warning(plugins, caplog):
+def test_a_broken_plugin_is_skipped_with_a_warning(plugins, monkeypatch):
+    """Friction F-30, cas concrets 2026-12-09: the warning reaches the user, and
+    the KeyError of the unknown loader says the plugin failed."""
+    monkeypatch.setattr(registry, "_PLUGIN_FAILURES", {})
     plugins(
         ("broken", "apairo_missing_module:Nothing"), ("xyz", "apairo_xyz:XyzFormat")
     )
-    with caplog.at_level(logging.WARNING, logger="apairo.core.formats"):
+    with pytest.warns(UserWarning, match="format plugin 'broken' was not loaded"):
         names = registry.format_names()
     assert "xyz" in names and "broken" not in names
-    assert "format plugin 'broken' was not loaded" in caplog.text
+    with pytest.raises(KeyError, match="'broken' is installed but failed to load"):
+        registry.get_format("broken")
 
 
 def test_an_unknown_loader_points_at_plugins(tmp_path, plugins, capsys):
@@ -599,3 +605,24 @@ def test_suffixed_variants_are_found_under_every_extension(tmp_path, plugins):
     ds = RawDataset(seq)
     assert len(ds.loaders["lidar_ground"]) == 3
     np.testing.assert_allclose(ds.loaders["lidar_ground"][2], [[2.0, 1.0, 0.0]])
+
+
+def test_a_builtin_cannot_be_replaced_before_the_first_lookup():
+    """Review 2026-12-09: register_format refuses a built-in name even when it
+    is the first call of the process, before any format lookup."""
+    import subprocess
+    import sys
+
+    code = (
+        "from apairo.core.formats import Format, register_format\n"
+        "from apairo.loader.npy_loader import NPYLoader\n"
+        "class S(Format):\n"
+        "    name = 'npy'; loader = NPYLoader\n"
+        "    extensions = frozenset({'.npy'}); per_frame = False\n"
+        "try:\n    register_format(S)\nexcept ValueError as e:\n"
+        "    print('refused' if 'built-in' in str(e) else 'other')\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == "refused"

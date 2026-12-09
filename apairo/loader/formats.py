@@ -125,6 +125,21 @@ class BinFormat(Format):
         size = (directory / files[0]).stat().st_size  # sized, not read
         return Facts(frames=len(files), shape=[size // 16, 4], dtype="float32")
 
+    def sample_issues(self, key: str, directory: Path, files: list[str]) -> list[str]:
+        # Frames of another width (6 with a ring and a time) read without error
+        # whenever the size happens to divide; one that does not gives it away.
+        step = max(1, len(files) // 8)
+        for name in [*files[::step], *files[-1:]]:
+            if (directory / name).stat().st_size % 16:
+                return [
+                    f"channel '{key}': {name} is not a whole number of (x, y, z, "
+                    f"intensity) float32 points (its size is not a multiple of 16 "
+                    f"bytes); the `bin` format reads 4 values per point, so frames "
+                    f"with more columns would be misread -- read them with another "
+                    f"format (npy, or a plugin)"
+                ]
+        return []
+
 
 class PcdFormat(Format):
     """One PCL ``.pcd`` point cloud per frame; ``fields`` pins the columns kept,
@@ -298,7 +313,12 @@ class CsvFormat(Format):
         except Exception:
             return [homework]
         names = data.columns or []
-        candidates = [i for i, n in enumerate(names) if n.lower() in _CLOCK_COLUMNS]
+        # `rostopic echo -p` heads its clock `%time`; a ROS field is dotted.
+        candidates = [
+            i
+            for i, n in enumerate(names)
+            if n.lstrip("%# ").lower().rsplit(".", 1)[-1] in _CLOCK_COLUMNS
+        ]
         if not candidates:
             return [homework]
         i = candidates[0]

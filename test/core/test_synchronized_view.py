@@ -6,6 +6,7 @@ import pytest
 from apairo import Interpolator
 from apairo.core import AbstractDataset, FilteredView, Sample
 from apairo.dataset.async_layout import AsyncLayoutDataset
+from apairo.dataset.stream import StreamDataset
 
 
 class LerpInterp(Interpolator):
@@ -133,7 +134,7 @@ def test_time_offsets(async_ds):
 def test_chaining_filter_transform_cache(async_ds):
     view = (
         async_ds.synchronize()
-        .transform("lidar", lambda x: x * 10)
+        .transform("lidar", lambda x: x * 10, in_place=False)
         .filter(lambda s: s.data["lidar"][0] >= 10)
     )
     assert isinstance(view, FilteredView)
@@ -480,3 +481,83 @@ def test_a_tolerance_is_a_duration(camera_lidar_poses, bad):
         _sync(camera_lidar_poses, {"lidar": bad})
     with pytest.raises((TypeError, ValueError), match="tolerance"):
         _sync(camera_lidar_poses, bad)
+
+
+@pytest.mark.parametrize("method", ["previous", "nearest", "next"])
+def test_repeated_reference_stamps_pair_row_for_row(tmp_path, method):
+    """Frames sharing a stamp in the reference channel are each served once, in
+    order, not one twice and another skipped (Review 2026-12-09)."""
+    ds = _make_async_dataset(tmp_path, [0.0, 0.1, 0.1, 0.2], np.arange(30) * 0.01)
+    view = ds.synchronize(reference="lidar", method=method)
+    assert view.frame_indices["lidar"].tolist() == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("method", ["previous", "next", "nearest"])
+@pytest.mark.parametrize("t0", [0.0, 1.7e9])
+def test_an_event_exactly_at_the_tolerance_is_kept(method, t0):
+    """Review 2026-12-09: a gap equal to tolerance must not depend on rounding."""
+    from apairo.dataset.stream import StreamDataset
+
+    k = np.arange(1000)
+    lidar = np.round(t0 + k * 0.1, 3)
+    camera = np.round(t0 + k * 0.1 + 0.05, 3)
+    ds = StreamDataset({"lidar": (lidar, list(k)), "camera": (camera, list(k))})
+    ref = "camera" if method == "previous" else "lidar"
+    view = ds.synchronize(reference=ref, method=method, tolerance=0.05)
+    assert len(view) == 1000
+
+
+def test_sync_warns_about_unlisted_channel_dropping_frames():
+    """Friction F-14, cas concrets 2026-12-09."""
+    t = np.arange(0, 10, 0.1)
+    late = np.arange(5.0, 10, 0.05)
+    ds = StreamDataset({"a": (t, list(t)), "gt": (late, list(late))})
+    with pytest.warns(UserWarning, match=r"'gt'.*drops 50 of 100"):
+        ds.synchronize(reference="a", method={"a": "previous"})
+
+
+def test_sync_warns_about_repeated_stamps():
+    """Friction F-07, cas concrets 2026-12-09."""
+    t = np.arange(5.0)
+    ds = StreamDataset({"a": (t, list(t)), "b": (np.repeat(t, 2), list(range(10)))})
+    with pytest.warns(UserWarning, match=r"'b'.*repeated timestamps"):
+        ds.synchronize(reference="a")
+
+
+def test_nearest_takes_the_last_of_a_repeated_stamp_on_either_side(tmp_path):
+    """Review 2026-12-09, relecture: documented as the last event of a stamp."""
+    ds = _make_channels(tmp_path, {"a": [1.6, 3.0], "b": [1.0, 2.0, 2.0]})
+    with pytest.warns(UserWarning, match="repeated timestamps"):
+        view = ds.synchronize(reference="a", method="nearest")
+    assert view[0].data["b"][0] == 2  # 2.0 is above 1.6: the last, not the first
+
+
+def test_a_channel_bounded_by_tolerance_is_not_reported_as_unbounded(tmp_path):
+    """Review 2026-12-09, relecture: no 'no tolerance' warning when there is one."""
+    import warnings
+
+    ds = _make_channels(
+        tmp_path, {"a": list(np.arange(100.0)), "gps": [0.0, 50.0], "imu": [0.0]}
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ds.synchronize(reference="a", method={"a": "previous"}, tolerance={"gps": 0.05})
+        ds.synchronize(reference="a", method={"a": "previous"}, tolerance=0.05)
+
+
+def test_a_root_warns_once_per_dropping_channel(tmp_path):
+    """Review 2026-12-09, relecture: one warning per channel, not per sequence."""
+    from apairo.dataset.raw import RawDataset
+
+    for s in range(3):
+        for ch, ts in {"a": np.arange(100.0), "b": np.array([50.0, 60.0])}.items():
+            d = tmp_path / f"s{s}" / ch
+            d.mkdir(parents=True)
+            for i in range(len(ts)):
+                np.save(d / f"{i:06d}.npy", np.zeros(2))
+            np.savetxt(d / "timestamps.txt", ts)
+    root = RawDataset(tmp_path)
+    with pytest.warns(UserWarning, match="not in method=") as record:
+        root.synchronize(reference="a", method={"a": "nearest"})
+    msgs = [str(w.message) for w in record if "not in method=" in str(w.message)]
+    assert len(msgs) == 1 and "across 3 sequences" in msgs[0]

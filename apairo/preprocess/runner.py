@@ -3,12 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
+import socket
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from apairo.core.config import remove_channel
 from apairo.core.formats import Format, find_format, formats, get_format
 from apairo.core.preprocessor import (
     FramePreprocessor,
@@ -58,7 +61,10 @@ class _OutputFormats:
     2. otherwise the format of the input channel, when it can hold the output:
        an image mask stays an image, a cloud stays a cloud;
     3. otherwise ``npys`` (one ``.npy`` per frame) for a frame preprocessor,
-       ``npy`` (one stacked array) for a sequence preprocessor.
+       ``npy`` (one stacked array) for a sequence preprocessor -- ``npys``
+       again when its rows differ in shape.
+
+    An object array is never written: np.save would pickle it.
 
     A stacked format holds every frame of a sequence, so it is ruled out when
     the run selects frames within sequences (a split listing frames): refused
@@ -89,10 +95,16 @@ class _OutputFormats:
     @staticmethod
     def _fits(fmt: Format, value: np.ndarray, *, frame: bool) -> bool:
         # One frame against a stacked format is tried as a one-row channel; a
-        # sequence's result against a per-frame format, as its first row.
+        # sequence's result against a per-frame format, as its first row. An
+        # object array (rows of different shapes) is never written: np.save
+        # would pickle it, and apairo does not read pickles back.
         if frame:
-            return fmt.can_write(value if fmt.per_frame else value[None])
-        return len(value) > 0 and fmt.can_write(value[0] if fmt.per_frame else value)
+            stored = value if fmt.per_frame else value[None]
+        elif len(value) == 0:
+            return False
+        else:
+            stored = np.asarray(value[0]) if fmt.per_frame else value
+        return stored.dtype != object and fmt.can_write(stored)
 
     def choose_all(self, results: dict[str, np.ndarray], *, frame: bool) -> dict:
         """Every output's format, decided before any of them is written: a
@@ -114,13 +126,7 @@ class _OutputFormats:
                     f"split). Run on every frame, or choose a per-frame format."
                 )
             if not self._fits(fmt, value, frame=frame):
-                writable = ", ".join(f.name for f in formats() if f.writes)
-                raise ValueError(
-                    f"{self._label}: output '{key}' ({value.dtype}, shape "
-                    f"{value.shape}{' per frame' if frame else ''}) cannot be "
-                    f"stored in the '{fmt.name}' format. Choose another with "
-                    f"output_format= or output_loader ({writable})."
-                )
+                self._refuse(key, value, fmt, frame=frame)
         else:
             self.automatic.add(key)
             candidate = self._input
@@ -131,11 +137,40 @@ class _OutputFormats:
                 and self._fits(candidate, value, frame=frame)
             ):
                 fmt = candidate
-            else:
+            elif self._fits(self._default, value, frame=frame):
                 fmt = self._default
+            else:
+                # Rows of different shapes cannot be stacked: one file each.
+                fmt = self._per_frame_default
+                if not self._fits(fmt, value, frame=frame):
+                    self._refuse(key, value, fmt, frame=frame)
         logger.info("%-20s  '%s' written as %s", self._label, key, fmt.name)
         self.chosen[key] = fmt
         return fmt
+
+    def _refuse(self, key: str, value: np.ndarray, fmt: Format, *, frame: bool):
+        writable = ", ".join(f.name for f in formats() if f.writes)
+        chosen = " (chosen to match the input)" if key in self.automatic else ""
+        if value.dtype == object:
+            raise ValueError(
+                f"{self._label}: output '{key}' is an object array (rows of "
+                f"different shapes{' per frame' if frame else ''}), which the "
+                f"'{fmt.name}' format would pickle. Return one numeric array "
+                f"per frame and write it per frame (output_format='npys')."
+            )
+        raise ValueError(
+            f"{self._label}: output '{key}' ({value.dtype}, shape "
+            f"{value.shape}{' per frame' if frame else ''}) cannot be "
+            f"stored in the '{fmt.name}' format{chosen}. Choose another with "
+            f"output_format= or output_loader ({writable})."
+        )
+
+    def check_frame(self, key: str, value: np.ndarray) -> None:
+        """A per-frame format was chosen on the first frame; every later frame
+        has to fit it too, or it would be cast or flattened without a word."""
+        fmt = self.chosen[key]
+        if fmt.per_frame and not self._fits(fmt, value, frame=True):
+            self._refuse(key, value, fmt, frame=True)
 
     def per_frame_instead(self, key: str) -> Format:
         """A format chosen automatically that turns out unable to hold the
@@ -240,6 +275,16 @@ def _input_format(dataset: Any, preprocessor: Preprocessor) -> str | None:
 def _to_numpy(data) -> np.ndarray:
     if hasattr(data, "detach"):  # torch.Tensor
         return data.detach().cpu().numpy()
+    if isinstance(data, (list, tuple)):
+        try:
+            return np.asarray(data)
+        except ValueError:
+            # Rows of different shapes (one label per point, say): kept as an
+            # object array of rows, which only a per-frame format can write.
+            rows = np.empty(len(data), dtype=object)
+            for i, row in enumerate(data):
+                rows[i] = _to_numpy(row)
+            return rows
     return np.asarray(data)
 
 
@@ -252,8 +297,27 @@ def _recipe_key(preprocessor, output_format: str | None = None) -> str:
     identity of what it produces. Only explicit, serializable attributes go in
     (class name, declared I/O, and scalar constructor params -- never code, never
     array-valued attributes), so an identical recipe hits and a declared-param
-    change mints a fresh one."""
+    change mints a fresh one. A preprocessor with a ``get_config()`` -- what
+    rebuilds it, private parameters included -- is hashed by that, in the form a
+    chain declares it (a function by its path, a set sorted), instead of its
+    public attributes. A value that cannot be declared that way falls back to
+    them."""
+    from apairo.core.chain_io import ChainDeclarationError, _encode
+
     scalar = (int, float, str, bool, type(None))
+    params: Any = None
+    get_config = getattr(preprocessor, "get_config", None)
+    if callable(get_config):
+        try:
+            params = _encode(get_config(), "get_config()")
+        except ChainDeclarationError:
+            params = None
+    if params is None:
+        params = {
+            k: v
+            for k, v in sorted(vars(preprocessor).items())
+            if not k.startswith("_") and isinstance(v, scalar)
+        }
     spec = {
         "class": type(preprocessor).__qualname__,
         "input_keys": list(preprocessor.input_keys),
@@ -263,13 +327,9 @@ def _recipe_key(preprocessor, output_format: str | None = None) -> str:
         "output_loader": output_format or getattr(preprocessor, "output_loader", None),
         "timestamps_from": preprocessor.timestamps_from,
         "sources": list(preprocessor.sources or []),
-        "params": {
-            k: v
-            for k, v in sorted(vars(preprocessor).items())
-            if not k.startswith("_") and isinstance(v, scalar)
-        },
+        "params": params,
     }
-    blob = json.dumps(spec, sort_keys=True, default=str)
+    blob = json.dumps(spec, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
@@ -404,8 +464,9 @@ def run(
         reuse: Recipe-addressed idempotency. When ``True``, an output already on
             disk whose registered recipe matches this preprocessor's declared
             config is left untouched (the run is a no-op); a *changed* recipe is
-            regenerated. The recipe hashes only declared attributes (never code),
-            so it catches a scalar-parameter change but not an edit to
+            regenerated. The recipe hashes only declared attributes (never code)
+            -- the public scalar ones, or ``get_config()`` when the preprocessor
+            has one -- so it catches a parameter change but not an edit to
             ``__call__`` or an array-valued attribute -- use ``overwrite=True``
             after changing the body.
         output_format: The format to write the output in, overriding the
@@ -413,7 +474,8 @@ def run(
 
     Raises:
         FileExistsError: If output already exists and neither ``overwrite`` nor
-            ``reuse`` is set.
+            ``reuse`` is set, or whatever the flags when the run covers a split
+            listing frames within sequences: run on the whole root instead.
         TypeError: If ``preprocessor`` is neither ``FramePreprocessor`` nor
             ``SequencePreprocessor``.
         ValueError: If a multi-input preprocessor's inputs are on different
@@ -428,13 +490,14 @@ def run(
         )
     requested = output_format or getattr(preprocessor, "output_loader", None)
     dataset = dataset_cls(root_dir, keys=preprocessor.input_keys, **dataset_kwargs)
+    # A split listing frames within sequences selects some of each one's frames.
+    frame_split = getattr(dataset, "_frame_filter", None) is not None
     outputs = _OutputFormats(
         preprocessor,
         requested,
         _input_format(dataset, preprocessor),
-        # A split listing frames within sequences selects some of each one's
-        # frames: a stacked array, row i being frame i, could not hold them.
-        stacked_ok=getattr(dataset, "_frame_filter", None) is None,
+        # A stacked array, row i being frame i, could not hold them.
+        stacked_ok=not frame_split,
     )
     dataset = _group_same_clock(dataset, preprocessor)
     n = len(dataset)
@@ -447,6 +510,13 @@ def run(
     }
     for _, registry, key in targets:
         _refuse_collision(key, registries[registry], registry)
+    own = sorted(set(preprocessor.outputs) & set(preprocessor.input_keys))
+    if own:
+        raise ValueError(
+            f"{type(preprocessor).__name__}: output '{own[0]}' is also its own "
+            f"input, and a recomputed output is removed before it is read. "
+            f"Choose another output_key, then rename or remove the old channel."
+        )
 
     # A run interrupted before it registered its output (Ctrl-C, a crash, an
     # exception in the preprocessor) leaves its marker behind: that output is
@@ -454,7 +524,14 @@ def run(
     # this the directory held data no channel entry accounted for, and neither
     # overwrite nor reuse could run again.
     for directory, _, key in targets:
-        if (directory / _IN_PROGRESS).exists():
+        marker = directory / _IN_PROGRESS
+        if marker.exists():
+            if _run_is_alive(marker):
+                raise FileExistsError(
+                    f"Output '{key}' is being written by a run in progress "
+                    f"({directory}). Wait for it to finish, or choose another "
+                    f"output_key. If that run is gone, delete {marker}."
+                )
             logger.info(
                 "Removing the incomplete output '%s' of an interrupted run (%s).",
                 key,
@@ -469,6 +546,20 @@ def run(
         entry = registries[registry].get(key)
         return entry if isinstance(entry, dict) else None
 
+    # A split listing frames covers part of each sequence, but an output is a
+    # whole channel directory: reuse would skip the frames of this split, and
+    # overwrite would delete those of the others.
+    if frame_split:
+        for directory, _, key in targets:
+            if holds_data(directory):
+                raise FileExistsError(
+                    f"Output '{key}' already holds data ({directory}), and this "
+                    f"run covers only the frames of a split: reusing it would "
+                    f"skip them, replacing it would delete the other splits' "
+                    f"frames. Run on the whole root (without split=), or delete "
+                    f"the channel first."
+                )
+
     # reuse: an output already on disk under an identical recipe is a no-op; a
     # changed recipe regenerates (the old output is stale). Without reuse, any
     # existing output still raises unless overwrite is set.
@@ -482,6 +573,7 @@ def run(
             root_dir.name,
         )
         return
+    doomed: list[tuple[Path, Path, str]] = []
     for directory, registry, key in targets:
         if not holds_data(directory):
             continue
@@ -496,8 +588,11 @@ def run(
                 f"{directory} holds data apairo did not write as '{key}': it is "
                 f"left alone. Delete it, or choose another output_key."
             )
-        # Recomputed: the old output goes first, so files of a previous format
-        # cannot be read back with the new ones.
+        doomed.append((directory, registry, key))
+    # Recomputed: the old output goes first, so files of a previous format
+    # cannot be read back with the new ones -- but only once every target has
+    # been checked, so a refusal leaves all of them as they were.
+    for directory, _, _ in doomed:
         shutil.rmtree(directory)
 
     logger.info(
@@ -510,7 +605,9 @@ def run(
 
     for directory, _, _ in targets:
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / _IN_PROGRESS).touch()
+        (directory / _IN_PROGRESS).write_text(
+            f"{socket.gethostname()}\n{os.getpid()}\n"
+        )
 
     try:
         if isinstance(preprocessor, FramePreprocessor):
@@ -522,6 +619,13 @@ def run(
         # killed outright leaves the marker, and the next run removes it.)
         for directory, _, _ in targets:
             shutil.rmtree(directory, ignore_errors=True)
+        # The replaced outputs are gone: so is their declaration, or their key
+        # would be declared with nothing behind it.
+        for _, registry, key in doomed:
+            try:
+                remove_channel(registry, key)
+            except (KeyError, FileNotFoundError):
+                pass  # declared elsewhere (a declaration file), not in channels.yaml
         raise
 
     keys = preprocessor.outputs
@@ -543,6 +647,27 @@ def run(
     # Registered: the output is complete.
     for directory, _, _ in targets:
         (directory / _IN_PROGRESS).unlink(missing_ok=True)
+
+
+def _run_is_alive(marker: Path) -> bool:
+    """Whether the run that wrote *marker* is still going: it ran on this host,
+    and its process exists. A marker without a readable owner, or from another
+    host, cannot be told from a leftover, and is taken for one. Nor can any
+    marker on Windows, where ``os.kill(pid, 0)`` is a Ctrl+C, not a probe."""
+    if os.name == "nt":
+        return False
+    try:
+        host, pid = marker.read_text().split()[:2]
+        if host != socket.gethostname() or int(pid) == os.getpid():
+            return False
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # the process exists, under another user
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def _run_frame(
@@ -568,6 +693,7 @@ def _run_frame(
         chosen = outputs.choose_all(results, frame=True)
         for key, result in results.items():
             fmt = chosen[key]
+            outputs.check_frame(key, result)
             path = dataset.derived_path(idx, key, _ext(fmt))
             if fmt.per_frame:
                 fmt.write_frame(path, result)

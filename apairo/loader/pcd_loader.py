@@ -15,6 +15,7 @@ every field the header declares, in the header's own order.
 from __future__ import annotations
 
 import os
+import warnings
 
 import numpy as np
 
@@ -199,7 +200,10 @@ def _read_ascii(path: str, header: PCDHeader) -> np.ndarray:
     field's own type."""
     with open(path, "rb") as fh:
         fh.seek(header.data_offset)
-        table = np.loadtxt(fh, dtype=np.float64, ndmin=2, comments="#")
+        with warnings.catch_warnings():
+            # A valid ascii PCD may hold 0 points: an empty table, not a warning.
+            warnings.filterwarnings("ignore", message=".*input contained no data")
+            table = np.loadtxt(fh, dtype=np.float64, ndmin=2, comments="#")
     if table.size == 0:
         table = np.empty((0, header.n_scalars), dtype=np.float64)
     if table.shape[1] != header.n_scalars:
@@ -300,7 +304,9 @@ class PCDLoader(AbstractLoader):
             self.files = list(files)
         else:
             self.files = frame_order(
-                f for f in os.listdir(directory) if f.lower().endswith(".pcd")
+                f
+                for f in os.listdir(directory)
+                if f.lower().endswith(".pcd") and not f.startswith(".")
             )
         if not self.files:
             raise FileNotFoundError(f"No .pcd frames found in {directory}")

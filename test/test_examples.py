@@ -8,7 +8,8 @@ EuRoC layouts) are
 executed end-to-end as subprocesses with the dataset root injected via an
 environment variable.
 
-Examples without a fixture (Goose / cross-dataset) are compile-checked only.
+The Goose traversability script runs on mini_goose; the cross-dataset example,
+which needs three full datasets, is compile-checked only.
 """
 
 import os
@@ -93,3 +94,21 @@ def test_guide_example_runs(
     seq = tmp_path / fixture
     shutil.copytree(ASSETS / fixture, seq)
     _run(name, {env_var: str(seq)}, cwd=tmp_path)
+
+
+def test_goose_traversability_runs_without_config(tmp_path: Path) -> None:
+    root = tmp_path / "mini_goose"
+    shutil.copytree(ASSETS / "mini_goose", root)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(EXAMPLES / "goose_traversability.py"),
+            "--root",
+            str(root),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (root / "trav_label").is_dir()

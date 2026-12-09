@@ -159,7 +159,7 @@ and the sequence order. When absent, sequences are discovered and sorted by name
 # <root>/.apairo/dataset.yaml
 version: 1
 name: my_dataset
-sequences: [seq_a, seq_b, seq_c]   # load order
+sequences: [seq_a, seq_b, seq_c]   # load order; names are strings (quote numeric ones: '00000')
 ```
 
 ### Initializing an existing directory
@@ -256,8 +256,11 @@ ds[0].data["lidar"]          # the ouster_points directory, exposed as "lidar"
 ds.timestamps["lidar"]       # keyed by the public name too
 ```
 
-- The real directory name is still accepted in `keys=[...]`, but the channel is
-  always exposed under its alias (the alias is the canonical public name).
+- The real directory name is still accepted in `keys=[...]`. A channel requested
+  by its real name is exposed under that real name (in `keys`, `sample.data`,
+  `timestamps`, and as the `reference` of `synchronize`); a channel requested by
+  its alias, or selected by default (`keys=None`), is exposed under the alias.
+  Asking for both the real name and the alias raises `KeysDuplicateError`.
 - `apairo.set_alias(seq_dir, channel, None)` clears the alias.
 - From the shell: [`apairo alias <channel> <alias>`](cli.md#apairo-alias)
   (root-aware), and `apairo status` surfaces the aliases.
@@ -366,7 +369,8 @@ If your channels are not fixed, prefer `RawDataset` — no subclass needed.
 
 ```
 <sequence_dir>/
-  .apairo               <- created automatically on first load
+  .apairo/              <- created automatically on first load
+    channels.yaml
   velodyne_0/
     000000.bin
     000001.bin

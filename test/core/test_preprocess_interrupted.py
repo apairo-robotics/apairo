@@ -3,10 +3,14 @@ sequence preprocessor reads its frames one at a time."""
 
 from __future__ import annotations
 
+import os
+import socket
+
 import numpy as np
 import pytest
 
 from apairo import RawDataset
+from apairo.core.config import read_config
 from apairo.core.preprocessor import FramePreprocessor, SequencePreprocessor
 from apairo.preprocess.runner import _IN_PROGRESS
 
@@ -126,3 +130,95 @@ def test_frames_a_sequence_preprocessor_skips_still_get_their_times(tmp_path):
 
     RawDataset.run_preprocess(First(), seq)
     assert np.loadtxt(seq / "first" / "timestamps.txt").shape == (N,)
+
+
+def test_a_refusal_on_a_later_sequence_deletes_nothing(tmp_path):
+    """Review 2026-12-09: overwrite=True removed the valid output of one
+    sequence, then refused the run because of another's foreign data."""
+    root = tmp_path / "root"
+    s1, s2 = _seq(root / "s1"), _seq(root / "s2")
+    RawDataset.run_preprocess(Double(), s1)
+    RawDataset(s2)
+    (s2 / "double").mkdir()
+    np.save(s2 / "double" / "mine.npy", np.zeros(3))
+    with pytest.raises(FileExistsError, match="did not write"):
+        RawDataset.run_preprocess(Double(), root, overwrite=True)
+    assert len(RawDataset(s1, keys=["double"])) == N
+    assert (s2 / "double" / "mine.npy").exists()
+
+
+def test_a_failed_overwrite_leaves_no_entry_without_data(tmp_path):
+    """Review 2026-12-09: a failed overwrite=True removed the old output but
+    kept its channels.yaml entry, so loading its key raised KeyError."""
+    seq = _seq(tmp_path / "seq")
+    RawDataset.run_preprocess(Double(), seq)
+    p = Double()
+    p.stop_at, p.stop_with = 3, RuntimeError
+    with pytest.raises(RuntimeError):
+        RawDataset.run_preprocess(p, seq, overwrite=True)
+    assert "double" not in read_config(seq)["channels"]
+    assert "double" not in RawDataset(seq).keys
+
+
+def test_an_output_cannot_be_its_own_input(tmp_path):
+    """Review 2026-12-09: with overwrite=True the preprocessor deleted its own
+    input before reading it."""
+    seq = _seq(tmp_path / "seq")
+    RawDataset.run_preprocess(Double(), seq)
+
+    class Again(FramePreprocessor):
+        output_key = "double"
+        input_keys = ["double"]
+        timestamps_from = "double"
+
+        def __call__(self, sample):
+            return sample.data["double"]
+
+    with pytest.raises(ValueError, match="own input"):
+        RawDataset.run_preprocess(Again(), seq, overwrite=True)
+    assert len(RawDataset(seq, keys=["double"])) == N
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.kill(pid, 0) is not a probe on Windows")
+def test_a_run_in_progress_elsewhere_is_not_taken_for_an_interrupted_one(tmp_path):
+    """Review 2026-12-09: a second run found the first one's marker, took it
+    for a leftover, deleted the output being written and wrote over it."""
+    seq = _seq(tmp_path / "seq")
+    RawDataset(seq)
+    out = seq / "double"
+    out.mkdir()
+    np.save(out / "000000.npy", np.zeros(3))
+    marker = out / _IN_PROGRESS
+    marker.write_text(f"{socket.gethostname()}\n{os.getppid()}\n")  # a live run
+    with pytest.raises(FileExistsError, match="in progress"):
+        RawDataset.run_preprocess(Double(), seq)
+    assert (out / "000000.npy").exists() and marker.exists()
+
+
+def test_a_refusal_names_the_marker_to_delete(tmp_path, monkeypatch):
+    """Review 2026-12-09, relecture 0.11.1: a marker whose pid was reused
+    blocks the channel for good, and the message did not say what to remove."""
+    monkeypatch.setattr("apairo.preprocess.runner._run_is_alive", lambda m: True)
+    seq = _seq(tmp_path / "seq")
+    RawDataset(seq)
+    out = seq / "double"
+    out.mkdir()
+    np.save(out / "000000.npy", np.zeros(3))
+    (out / _IN_PROGRESS).write_text(f"{socket.gethostname()}\n1\n")
+    with pytest.raises(FileExistsError, match=_IN_PROGRESS):
+        RawDataset.run_preprocess(Double(), seq)
+
+
+def test_on_windows_the_marker_is_never_probed(tmp_path, monkeypatch):
+    """Review 2026-12-09, relecture 0.11.1: os.kill(pid, 0) is CTRL_C_EVENT
+    on Windows; the marker is taken for a leftover there."""
+    from apairo.preprocess import runner
+
+    def boom(*a):
+        raise AssertionError("os.kill called")
+
+    marker = tmp_path / _IN_PROGRESS
+    marker.write_text(f"{socket.gethostname()}\n1\n")
+    monkeypatch.setattr(runner.os, "name", "nt")
+    monkeypatch.setattr(runner.os, "kill", boom)
+    assert runner._run_is_alive(marker) is False

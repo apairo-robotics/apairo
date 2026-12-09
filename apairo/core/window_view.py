@@ -26,7 +26,8 @@ class WindowView(AbstractDataset):
     Windows never cross a sequence boundary: members are kept only while they
     share the anchor's sequence id (``parent.frame_sequence_ids``). When the
     parent exposes no sequence ids (e.g. a :class:`SynchronizedView` over a
-    single async sequence) the whole dataset is treated as one sequence.
+    single async sequence) the whole dataset is treated as one sequence. A
+    concatenation is also cut between its children, whatever their ids.
 
     The ``boundary`` policy controls the edges of each sequence:
 
@@ -83,12 +84,18 @@ class WindowView(AbstractDataset):
         self._boundary = boundary
 
         seq = getattr(parent, "frame_sequence_ids", None)  # None -> one sequence
+        # A concatenation also cuts at the seam between its children, even when
+        # they share a sequence id or expose none (same-named recordings,
+        # StreamDataset, repeat()).
+        seg = getattr(parent, "_frame_segment_ids", None)
         windows: list[np.ndarray] = []
         anchors: list[int] = []
         for i in range(len(parent)):
             members = [i - k * stride for k in range(size) if i - k * stride >= 0]
             if seq is not None:
                 members = [m for m in members if seq[m] == seq[i]]
+            if seg is not None:
+                members = [m for m in members if seg[m] == seg[i]]
             members = members[::-1]  # oldest -> newest, anchor (i) last
             if boundary == "drop" and len(members) < size:
                 continue
@@ -98,6 +105,19 @@ class WindowView(AbstractDataset):
         self._windows = windows
         self._anchors = np.asarray(anchors, dtype=np.int64)
         self._seq = seq  # resolved once; None means single-sequence parent
+
+    @property
+    def keys(self) -> list:
+        """The parent's channels, as a filtered view does (the reducer's output
+        is expected to keep them); read-only."""
+        return self._parent.keys
+
+    @keys.setter
+    def keys(self, keys: list) -> None:
+        raise AttributeError(
+            "A windowed view keeps its parent's channels; project them with "
+            "select([...])."
+        )
 
     @property
     def anchors(self) -> np.ndarray:

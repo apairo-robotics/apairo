@@ -6,6 +6,8 @@ import numpy as np
 
 from apairo.core.abstract_loader import AbstractLoader
 
+_WINDOW_BYTES = 8 << 20  # a chunk bigger than this is read in several windows
+
 
 class ZarrLoader(AbstractLoader):
     """Loader for a Zarr array directory.
@@ -26,15 +28,37 @@ class ZarrLoader(AbstractLoader):
             ) from exc
         self._path = Path(zarr_path)
         self._array = zarr.open_array(str(self._path), mode="r")
+        # Reading one row decodes its whole chunk: keep the rows of the chunk of
+        # the last one read, so a sequential pass decodes each chunk once and a
+        # random one never decodes more than the chunk asked for.
+        row_bytes = max(1, int(np.prod(self._array.shape[1:], dtype=np.int64))) * (
+            self._array.dtype.itemsize
+        )
+        chunk_rows = int(self._array.chunks[0]) if self._array.ndim else 1
+        self._window_rows = max(1, min(chunk_rows, _WINDOW_BYTES // row_bytes))
+        self._window: tuple[int, np.ndarray] | None = None
+
+    def __getstate__(self):  # the window is rebuilt in each process
+        return {**self.__dict__, "_window": None}
 
     def __len__(self) -> int:
         return int(self._array.shape[0])
 
     def __getitem__(self, idx: int) -> np.ndarray:
-        data = self._array[int(idx)]
-        if isinstance(data, np.ndarray):
-            return data
-        return np.asarray(data)
+        n = len(self)
+        i = int(idx)
+        if i < 0:
+            i += n
+        if not 0 <= i < n:
+            raise IndexError(f"frame {idx} out of range for {n} frames")
+        window = self._window
+        if window is None or not window[0] <= i < window[0] + len(window[1]):
+            start = i - i % self._window_rows
+            window = self._window = (
+                start,
+                np.asarray(self._array[start : start + self._window_rows]),
+            )
+        return np.array(window[1][i - window[0]])
 
     @property
     def shape(self) -> tuple[int, ...]:

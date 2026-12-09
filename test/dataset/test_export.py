@@ -312,3 +312,193 @@ def test_export_refuses_a_destination_that_overlaps_the_source(root, where):
         ds.export(dest, overwrite=True)
     after = sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file())
     assert after == before  # nothing of the source was removed
+
+
+def test_writing_into_a_linked_export_leaves_the_source_alone(root, tmp_path):
+    """Review 2026-12-09: ChannelWriter on an ``export(link=True)`` copy must not
+    write through the hardlinks into the source frames and timestamps.txt."""
+    from apairo.writer import ChannelWriter
+
+    dest = tmp_path / "copy"
+    RawDataset(root, keys=["lidar"]).export(dest, link=True)
+    src = root / "seq_a" / "lidar"
+    before = (src / "000001.npy").read_bytes()
+    before_ts = (src / "timestamps.txt").read_text()
+    with ChannelWriter(dest / "seq_a", "lidar") as w:
+        w.add(np.zeros((4, 3), "f4"), stem="000001", timestamp=0.5)
+        w.add(np.zeros((4, 3), "f4"), stem="000003", timestamp=2.0)
+    assert (src / "000001.npy").read_bytes() == before
+    assert (src / "timestamps.txt").read_text() == before_ts
+    assert len(RawDataset(root, keys=["lidar"])) == 5
+    assert len(RawDataset(dest, keys=["lidar"])) == 6
+
+
+def test_export_link_hardlinks_the_target_of_a_symlinked_frame(tmp_path):
+    """Review 2026-12-09: with link=True a symlinked frame is hardlinked to its
+    target, not reproduced as a symlink that dangles or points out of the export."""
+    import os
+
+    seq = tmp_path / "src" / "seq0"
+    _make_seq(seq, 2)
+    outside = seq / "frames_elsewhere"
+    outside.mkdir()
+    np.save(outside / "x.npy", np.ones((4, 3), "f4"))
+    (seq / "lidar" / "000001.npy").unlink()
+    os.symlink(
+        os.path.relpath(outside / "x.npy", seq / "lidar"), seq / "lidar" / "000001.npy"
+    )
+    dest = tmp_path / "copy"
+    RawDataset(tmp_path / "src", keys=["lidar"]).export(dest, link=True)
+    frame = dest / "seq0" / "lidar" / "000001.npy"
+    assert not frame.is_symlink()
+    assert np.load(frame).shape == (4, 3)
+    assert len(RawDataset(dest, keys=["lidar"])) == 2
+
+
+def _timestamps(ds):
+    return {k: np.asarray(v) for k, v in ds.sequences[0].timestamps.items()}
+
+
+@pytest.mark.parametrize("scope", ["root", "sequence"])
+def test_export_keeps_a_declared_alias_and_latency(root, tmp_path, scope):
+    """Review 2026-12-09: export reads the dataset through its declaration
+    (apairo.yaml) and folds it into the copy: alias and latency survive."""
+    import yaml
+
+    decl = {"version": 1, "channels": {"lidar": {"alias": "scan", "latency": 0.5}}}
+    for where in [root] if scope == "root" else [root / "seq_a", root / "seq_b"]:
+        (where / "apairo.yaml").write_text(yaml.safe_dump(decl))
+    src = RawDataset(root)
+    assert "scan" in src.sequences[0].keys
+    dest = tmp_path / "copy"
+    src.export(dest)
+    back = RawDataset(dest)
+    assert not (dest / "apairo.yaml").exists()
+    seq = back.sequences[0]
+    assert "scan" in seq.keys
+    assert np.allclose(_timestamps(back)["scan"], _timestamps(src)["scan"])
+
+
+def test_export_selecting_a_declared_alias(root, tmp_path):
+    """Review 2026-12-09: a channel asked for by its declared alias is exported."""
+    import yaml
+
+    (root / "apairo.yaml").write_text(
+        yaml.safe_dump({"version": 1, "channels": {"lidar": {"alias": "scan"}}})
+    )
+    RawDataset(root, keys=["scan"]).export(tmp_path / "copy")
+    assert (tmp_path / "copy" / "seq_a" / "lidar").is_dir()
+    assert not (tmp_path / "copy" / "seq_a" / "imu").exists()
+
+
+def test_export_passes_declare_to_the_canonical_view(root, tmp_path):
+    """Review 2026-12-09: ``declare=`` given to the dataset also applies when
+    export rebuilds the canonical view, and reaches the copy."""
+    import yaml
+
+    decl = tmp_path / "decl.yaml"
+    decl.write_text(
+        yaml.safe_dump({"version": 1, "channels": {"lidar": {"alias": "scan"}}})
+    )
+    RawDataset(root, keys=["scan"], declare=decl).export(tmp_path / "copy")
+    assert "scan" in RawDataset(tmp_path / "copy").sequences[0].keys
+
+
+def test_export_cli_declare(root, tmp_path):
+    """Review 2026-12-09: ``apairo export --declare`` reads through the declaration."""
+    import yaml
+
+    decl = tmp_path / "decl.yaml"
+    decl.write_text(
+        yaml.safe_dump({"version": 1, "channels": {"lidar": {"alias": "scan"}}})
+    )
+    assert (
+        _run(["export", str(root), str(tmp_path / "copy"), "--declare", str(decl)]) == 0
+    )
+    assert "scan" in RawDataset(tmp_path / "copy").sequences[0].keys
+
+
+def test_export_a_declared_container_channel(tmp_path):
+    """Review 2026-12-09: an hdf5 channel declared with ``directory: "."`` exports
+    its file only, and the copy reads back."""
+    import yaml
+
+    h5py = pytest.importorskip("h5py")
+    seq = tmp_path / "src" / "demo"
+    seq.mkdir(parents=True)
+    with h5py.File(seq / "demo.h5", "w") as f:
+        f["force"] = np.arange(30.0).reshape(10, 3)
+        f["t/force"] = np.arange(10) * 0.1
+        f["pose"] = np.arange(35.0).reshape(5, 7)
+        f["t/pose"] = np.arange(5) * 0.2
+    (seq / "unrelated").mkdir()
+    (seq / "unrelated" / "x.bin").write_bytes(b"0")
+    channels = {
+        name: {
+            "loader": "hdf5",
+            "directory": ".",
+            "array_file": "*.h5",
+            "array": f"/{name}",
+            "key": {"array": f"/t/{name}"},
+        }
+        for name in ("force", "pose")
+    }
+    (seq / "apairo.yaml").write_text(
+        yaml.safe_dump({"version": 1, "channels": channels})
+    )
+    RawDataset(tmp_path / "src", keys=["force"]).export(tmp_path / "copy")
+    assert not (tmp_path / "copy" / "demo" / "unrelated").exists()
+    back = RawDataset(tmp_path / "copy", keys=["force"])
+    assert len(back) == 10
+
+
+def test_export_link_refuses_a_symlink_leaving_the_source_root(tmp_path):
+    """Review 2026-12-09: link=True refuses a frame that is a symlink resolving
+    outside the source root; without link=True the content is copied."""
+    import os
+
+    seq = tmp_path / "src" / "seq0"
+    _make_seq(seq, 2)
+    private = tmp_path / "private.npy"
+    np.save(private, np.ones((4, 3), "f4"))
+    (seq / "lidar" / "000001.npy").unlink()
+    os.symlink(private, seq / "lidar" / "000001.npy")
+    ds = RawDataset(tmp_path / "src", keys=["lidar"])
+    with pytest.raises(ValueError, match="symbolic link"):
+        ds.export(tmp_path / "linked", link=True)
+    ds.export(tmp_path / "copied")
+    frame = tmp_path / "copied" / "seq0" / "lidar" / "000001.npy"
+    assert not frame.is_symlink()
+    assert np.load(frame).shape == (4, 3)
+
+
+def test_export_keeps_a_borrowed_clock_named_in_the_file_names(tmp_path):
+    """Review 2026-12-09: a channel borrowing the clock of an unexported channel
+    whose clock is in its file names is exported with its own timestamps.txt."""
+    import apairo
+    from apairo.core.config import write_config
+
+    seq = tmp_path / "src" / "run1"
+    (seq / "lidar").mkdir(parents=True)
+    stamps = [1700000000100000000 + i * 100000000 for i in range(3)]
+    for t in stamps:
+        np.save(seq / "lidar" / f"{t}.npy", np.zeros((3, 4), np.float32))
+    write_config(
+        seq,
+        {
+            "version": 1,
+            "channels": {
+                "lidar": {
+                    "kind": "raw",
+                    "loader": "npys",
+                    "key": {"name": r"(\d+)$", "units": ["ns"]},
+                }
+            },
+        },
+    )
+    with apairo.ChannelWriter(seq, "labels", timestamps_from="lidar") as w:
+        for t in stamps:
+            w.add(np.zeros(3, np.uint8), stem=str(t))
+    RawDataset(tmp_path / "src", keys=["labels"]).export(tmp_path / "out")
+    back = RawDataset(tmp_path / "out", keys=["labels"])
+    assert len(back) == 3

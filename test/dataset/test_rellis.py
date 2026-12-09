@@ -307,3 +307,47 @@ def test_a_filtered_dataset_keeps_its_channels(rellis_root):
     kept = ds.filter(lambda s: True)
     assert kept.keys == ["lidar", "labels"]
     assert sorted(ConcatDataset([kept, kept]).keys) == ["labels", "lidar"]
+
+
+def _poses_tree(root, seqs, n=5, skip=(), poses=None):
+    for s in seqs:
+        sd = root / "Rellis-3D" / s
+        lid = sd / "os1_cloud_node_kitti_bin"
+        lab = sd / "os1_cloud_node_semantickitti_label_id"
+        lid.mkdir(parents=True)
+        lab.mkdir(parents=True)
+        for i in range(n):
+            if i not in skip:
+                _make_bin(lid / f"{i:06d}.bin")
+                _make_label(lab / f"{i:06d}.label")
+        if poses is None or s in poses:
+            _make_poses(sd / "poses.txt", n)
+    return root
+
+
+def test_a_missing_scan_does_not_shift_the_stacked_poses(tmp_path):
+    """Review 2026-12-09: poses.txt has one row per frame of the full sequence;
+    with a scan absent on disk, rows no longer match by rank and loading refuses."""
+    root = _poses_tree(tmp_path, ["00000"], n=5, skip={2})
+    with pytest.raises(ValueError, match=r"poses.*5 row.*4 frame"):
+        Rellis3DDataset(root, keys=["lidar", "poses"])
+
+
+def test_a_sequence_without_poses_refuses_when_poses_are_requested(tmp_path):
+    """Review 2026-12-09: a loaded sequence with no poses.txt is refused at open,
+    not left to a KeyError at the first access."""
+    root = _poses_tree(tmp_path, ["00000", "00001"], n=3, poses={"00000"})
+    with pytest.raises(ValueError, match="00001"):
+        Rellis3DDataset(root, keys=["lidar", "poses"])
+
+
+def test_a_misplaced_root_says_where_the_root_is(tmp_path):
+    """Real RELLIS, 2026-12-09: pointing the profile at Rellis-3D/ or at a
+    sequence raised a KeysEmptyError without a message."""
+    from apairo.core.utils.exceptions import KeysEmptyError
+
+    seq = tmp_path / "Rellis-3D" / "00000" / "os1_cloud_node_kitti_bin"
+    seq.mkdir(parents=True)
+    np.zeros((4, 4), dtype=np.float32).tofile(seq / "000000.bin")
+    with pytest.raises(KeysEmptyError, match="holds Rellis-3D/"):
+        Rellis3DDataset(tmp_path / "Rellis-3D")

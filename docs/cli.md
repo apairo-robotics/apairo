@@ -274,16 +274,17 @@ issues      none
 
 Sequences in a generic root carry their **own** `.apairo/channels.yaml`, so they
 need not all hold the same channels (e.g. one `eval` sequence with extra
-ground-truth labels). The root summary makes this legible: channels present in
-**every** sequence are the `raw`/`preprocess` union, and any channel present in
-only a **subset** is listed under `exceptional` with its coverage and the
-sequences that have it. A homogeneous root shows no `exceptional` line.
+ground-truth labels). The root summary makes this legible: the `raw` and
+`preprocess` lines list the **union** of the channels over all sequences, and any
+channel present in only a **subset** is also listed under `exceptional` with its
+coverage and the sequences that have it. (The intersection, the channels every
+sequence has, is the `common` field of `--json`.) A homogeneous root shows no `exceptional` line.
 
 ```
 RawDataset - my_dataset   (root, 3 sequences)
 ----------------------------------------------------
 sequences   eval, seq_a, seq_b
-raw         imu (npy), lidar (npys)
+raw         imu (npy), lidar (npys), trav (npys)
 preprocess  -
 exceptional trav (npys)  1/3  [eval]
 events      32
@@ -506,8 +507,10 @@ covers:
   timestamp per frame, a timestamp that is not a number;
 - the optional `dataset.yaml` manifest, `calibration.yaml` and `views.yaml`.
 
-Validation is tolerant -- an unknown field is reported as a warning, not a hard
-error.
+An unknown field does not stop loading: `RawDataset` ignores it. `check` still
+reports it as an issue (`unknown field 'x' (ignored -- not in the version 1
+schema)`) and exits with status 1, so a `check` run in CI fails on a field added
+by another tool.
 
 ---
 
