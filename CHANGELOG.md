@@ -80,6 +80,20 @@ All notable changes to apairo are documented here. The format is based on
   reference. The snippets of `README.md`
   and `docs/` now run in the test suite.
 
+### Registration, frame counts and repeats (2026-12-23)
+
+- `register_channel()` and `ChannelWriter` on a sequence never opened before
+  register its raw channels too. The registry held the new channel alone, and
+  the raw ones no longer loaded. A channel asked for that is on disk but not
+  registered is named, instead of a bare `KeyError`; `apairo init` adds it.
+- `apairo status` and `check` no longer count the suffixed variants
+  (`0_intensity.npy`) as frames of a channel read by a `key` or `order` regex.
+- `inference()` keeps a `repeat()` on its own data when a later `filter` or
+  `join` picks frames by position (`IndexError`, or a length error). `.on()`
+  still drops it.
+- `apairo export` refuses a profiled dataset by that name, whatever its layout
+  lacks as a `RawDataset`.
+
 ### From the review of the chain and the views (2026-12-23)
 
 Behaviour changes, where the old result was empty, or an error at the first
@@ -233,6 +247,25 @@ files are deleted.
   Refused, because they could not be recorded: an external clock, a lambda or a
   local interpolator, and a view with further steps on it. The error for inputs
   on different clocks now points at `sync=`.
+
+### What the loaders keep open, and video random access
+
+- At most 32 HDF5 files and video decoders stay open per process, the least
+  recently read closed first and reopened on the next read. A root of videos no
+  longer holds one descriptor per video from construction, and reading every
+  frame of many recordings no longer ends in "Too many open files".
+- The rows kept from zarr chunks are bounded to 256 MiB per process instead of
+  8 MiB per channel per sequence. A window no longer straddles two chunks, and
+  a chunk of up to 32 MiB is read whole.
+- `video`: an H.264 video encoded with intra refresh returned wrong pixels, or
+  failed, for some frames read out of order. Only pictures that need no earlier
+  frame are seeked to now; such a video has one, so a jump decodes from its
+  start (re-encode it with IDR keyframes if that is too slow). A seek that does
+  not reach its frame, as in MPEG-TS, is retried from the start.
+- `video`: of two frames sharing a timestamp, the second returned the first
+  when read out of order.
+- A process forked while another thread was reading a video no longer
+  deadlocks on its first read.
 
 ### From running apairo on eleven public datasets (2026-12-09)
 

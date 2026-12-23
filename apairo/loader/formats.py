@@ -504,12 +504,11 @@ class Hdf5Format(Format):
         self, directory: Path, meta: dict, files: list[str] | None = None
     ) -> Facts:
         loader = self.open(directory, meta, files)
-        dataset = loader._dataset()
         decoded = meta.get("decode") == "video"
         facts = Facts(
             frames=len(loader),
             shape=list(loader.shape),
-            dtype="uint8" if decoded else str(dataset.dtype),
+            dtype="uint8" if decoded else str(loader.dtype),
         )
         spec = meta.get("key")
         if isinstance(spec, dict) and "array" in spec and len(loader):

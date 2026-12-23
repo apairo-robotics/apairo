@@ -43,6 +43,10 @@ out:
 | Training-only steps (augmentations) | Their class sets `inference = False` |
 | `cache()` and `repeat()` | They change speed or epoch length, not values |
 
+A `repeat()` followed by a `filter` or a `join` stays on the view of the data it
+was built on: those pick or pair frames by position, repeated ones included.
+`on()` drops it like the others.
+
 Frame filters (`filter`, `filter_sequences`, `filter_split`) are kept, so a
 validation split stays a validation split. An output that no sample would
 hold is refused: a channel dropped with `keep=False`, or published before a

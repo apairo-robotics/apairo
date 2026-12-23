@@ -56,6 +56,8 @@ __all__ = [
 # Frame filters: curation of the original data, replayed there by index.
 _FILTERS = frozenset({"filter", "filter_sequences", "filter_split"})
 # Dropped wherever the chain runs: they change speed or epoch length, not values.
+# Except a repeat() that later positions count on, kept on the data it was built
+# on (see _positioned).
 _PASSTHROUGH = frozenset({"cache", "repeat"})
 # Nodes that keep the channels their dataset lists: a source; a cache, which
 # lists what it stored; a concat, which keeps those its datasets share.
@@ -635,8 +637,19 @@ def _unread_by_on(node: _Node) -> list[str]:
     return sorted(named - keep)
 
 
+def _positioned(final: _Node) -> set[int]:
+    """The nodes whose frames are picked (a filter) or paired (a join) by
+    position further down the chain: their length must stay what it was."""
+    below: set[int] = set()
+    for node in _topological(final):
+        if node.op in _FILTERS or node.op == "join" or id(node) in below:
+            below.update(map(id, node.inputs))
+    return below
+
+
 def _flag_ops(final: _Node, report: list[SummaryEntry]) -> None:
     sources = _sources(final)
+    positioned = _positioned(final)
     for node in _topological(final):
         if node.op == "synchronize":
             ref = node.kwargs.get("reference")
@@ -682,6 +695,16 @@ def _flag_ops(final: _Node, report: list[SummaryEntry]) -> None:
                     f"{len(node.indices) if node.indices is not None else '?'} frames",
                     "flag",
                     "kept on this data, dropped by .on() on another source",
+                )
+            )
+        elif node.op == "repeat" and id(node) in positioned:
+            report.append(
+                SummaryEntry(
+                    "repeat",
+                    "repeat",
+                    "flag",
+                    "kept on this data, where later frames are picked by "
+                    "position; dropped by .on() on another source",
                 )
             )
         elif node.op in _PASSTHROUGH:
@@ -783,8 +806,10 @@ def _build(
     sources: dict[int, AbstractDataset],
     deploy: bool,
     memo: dict[int, AbstractDataset],
+    repeats: set[int] | frozenset = frozenset(),
 ) -> AbstractDataset:
-    """Run the recipe: each operation called again on rebuilt inputs."""
+    """Run the recipe: each operation called again on rebuilt inputs.
+    *repeats* are the repeat() nodes to run; the others change nothing."""
     if id(node) in memo:
         return memo[id(node)]
     if node.op is None:
@@ -797,7 +822,7 @@ def _build(
         memo[id(node)] = out
         return out
 
-    ins = [_build(i, sources, deploy, memo) for i in node.inputs]
+    ins = [_build(i, sources, deploy, memo, repeats) for i in node.inputs]
     if node.op == "concat" and not deploy:
         # concat() keeps the channels its datasets list. Pruned, they may no
         # longer list one they still give: published before a cache that is
@@ -812,6 +837,11 @@ def _build(
             built = FilteredView(ins[0], node.indices)
             # the call it stands for, so a chain read from it goes on upstream
             built._op = Op(node.op, (ins[0],), node.args, node.kwargs)
+    elif node.op == "repeat" and id(node) in repeats:
+        from apairo.dataset.concat import _Repeated
+
+        built = _Repeated([ins[0]] * _param(node, "n", 0))
+        built._op = Op(node.op, (ins[0],), node.args, node.kwargs)
     elif node.op in _PASSTHROUGH:
         built = ins[0]
     elif node.op == "concat" and deploy:
@@ -1103,7 +1133,13 @@ def inference(
                 + ". Use method='previous' for these channels."
             )
     sources = {id(n): n.dataset for n in _sources(final)}
-    inner = _build(final, sources, deploy=False, memo={})  # type: ignore[arg-type]
+    inner = _build(
+        final,
+        sources,  # type: ignore[arg-type]
+        deploy=False,
+        memo={},
+        repeats=_positioned(final),
+    )
     return InferenceView(inner, outputs, Chain(final, outputs, summary))
 
 
