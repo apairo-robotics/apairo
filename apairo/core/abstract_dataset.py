@@ -2,6 +2,7 @@ import copy
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -13,8 +14,6 @@ from typing import (
 import numpy as np
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from apairo.core.chain import InferenceView
     from apairo.core.filtered_view import FilteredView
     from apairo.core.synchronized_view import ChannelStrategy, Tolerance
@@ -529,9 +528,30 @@ class AbstractDataset(ABC):
 
             ds_train = ds_filtered.filter_sequences(train_seqs)
             ds_val   = ds_filtered.filter_sequences([val_seq])
+
+        Args:
+            seq_ids: Sequence names, in any collection (one name alone is
+                accepted). A sequence that an earlier filter emptied gives no
+                frame.
+
+        Raises:
+            KeyError: If a name is not a sequence of this dataset.
         """
         ids = self.frame_sequence_ids
-        return self.filter(np.where(np.isin(ids, seq_ids))[0])
+        names = {seq_ids} if isinstance(seq_ids, str) else set(seq_ids)
+        # The frames answer for most calls; what they do not show may be a
+        # sequence with no frame left.
+        unknown = names - set(ids.tolist())
+        if unknown:
+            known = self._sequence_names()
+            unknown -= known
+            if unknown:
+                raise KeyError(
+                    f"filter_sequences(): no sequence "
+                    f"{sorted(map(str, unknown))} in this dataset. Available: "
+                    f"{sorted(map(str, known))}."
+                )
+        return self.filter(np.flatnonzero([i in names for i in ids.tolist()]))
 
     @records("filter")
     def filter(
@@ -847,6 +867,56 @@ class AbstractDataset(ABC):
         except (AttributeError, NotImplementedError, RuntimeError):
             sequence = None
         return FrameRef(sequence=sequence, channel=None, row=int(idx))
+
+    # What a view knows of its frames beyond their public provenance goes
+    # through one hook, _frame_source: a view that says which frames it shows
+    # keeps the seams, the origins and the sequence names of the data behind it.
+
+    def _frame_source(self) -> "tuple[AbstractDataset, np.ndarray | None] | None":
+        """The dataset whose frames this view shows, and their indices in it
+        (``None``: all, in order). ``None`` when the frames are its own."""
+        return None
+
+    @property
+    def _frame_segment_ids(self) -> np.ndarray | None:
+        """Which concatenated recording each frame comes from, so ``window()``
+        stops at the seams; ``None`` when there is no concatenation."""
+        return self._from_source("_frame_segment_ids")
+
+    @property
+    def _frame_origins(self) -> np.ndarray:
+        """The folder of the sequence each frame comes from, as a string, or
+        ``None`` where unknown (data in memory). Two views of one recording
+        have one origin. Raises ``AttributeError`` like
+        :attr:`frame_sequence_ids`, which it goes with."""
+        if self._frame_source() is not None:
+            return self._from_source("_frame_origins")
+        ids = self.frame_sequence_ids
+        root = getattr(self, "root_dir", None)
+        if root is None:
+            return np.full(len(ids), None, dtype=object)
+        root = Path(root).resolve()
+        folder = {name: str(root / str(name)) for name in set(ids.tolist())}
+        return np.array([folder[name] for name in ids.tolist()], dtype=object)
+
+    def _from_source(self, name: str) -> Any:
+        """Per-frame array *name* of :meth:`_frame_source`, at this view's
+        frames."""
+        source = self._frame_source()
+        if source is None:
+            return None
+        parent, indices = source
+        value = getattr(parent, name)
+        return value if value is None or indices is None else value[indices]
+
+    def _sequence_names(self) -> set:
+        """The sequences this dataset is made of, with or without a frame left
+        in it."""
+        source = self._frame_source()
+        if source is not None:
+            return source[0]._sequence_names()
+        listed = getattr(self, "sequence_ids", None) or ()
+        return set(self.frame_sequence_ids.tolist()) | set(listed)
 
     @property
     def frame_sequence_ids(self) -> np.ndarray:

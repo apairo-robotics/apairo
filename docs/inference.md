@@ -44,9 +44,11 @@ out:
 | `cache()` and `repeat()` | They change speed or epoch length, not values |
 
 Frame filters (`filter`, `filter_sequences`, `filter_split`) are kept, so a
-validation split stays a validation split. The view is a snapshot: steps
-added to `train` afterwards do not reach it, and `train` itself is not
-modified.
+validation split stays a validation split. An output that no sample would
+hold is refused: a channel dropped with `keep=False`, or published before a
+`concat`, which keeps the channels its datasets list in `keys`. The view is
+a snapshot: steps added to `train` afterwards do not reach it, and `train`
+itself is not modified.
 
 ### Pruning by dependency
 
@@ -144,7 +146,10 @@ deployed.chain.channels_needed()   # ['lidar', 'pose']: what a source must provi
 
 The source must provide those channels under the same names. A chain with
 several sources (`join` with a second dataset, `concat`) cannot be replayed
-as a whole: run each branch on its own source.
+as a whole: run each branch on its own source. Neither can a `concat` of
+variants of one dataset, with different steps. A `concat` of parts of one
+dataset can (`ds.filter(a).concat(ds.filter(b))`): without the filters, the
+parts are one chain, and the new recording is given once.
 
 Replaying a recording through the deployed chain and comparing with the
 training-time outputs is the parity test for a deployment: the same frames,
@@ -182,8 +187,8 @@ A step must be declarable:
 - functions defined at module level (not lambdas or closures), and
   `functools.partial` of them;
 - instances of classes defined at module level, rebuilt from their
-  attributes (numbers, strings, lists, dicts, numpy arrays, other
-  declarable objects);
+  attributes (numbers, strings, lists, dicts, numpy arrays of numbers,
+  strings or dates, other declarable objects);
 - an object holding something else, such as model weights, defines
   `get_config()`, and is rebuilt as `cls(**get_config())`:
 

@@ -100,23 +100,50 @@ def _path_of(obj: Any, where: str) -> str:
     return f"{module}:{qualname}"
 
 
+def _plain(value: np.ndarray, where: str) -> Any:
+    """*value* as the numbers, booleans or strings JSON holds; dates as their
+    integer count of the dtype's unit."""
+    if value.dtype.kind in "mM":
+        return value.astype(np.int64).tolist()
+    wide = value.dtype.kind == "f" and value.dtype.itemsize > 8  # longdouble
+    if wide or value.dtype.kind not in "biufU":
+        raise ChainDeclarationError(
+            f"{where}: a numpy value of dtype {value.dtype} cannot be declared."
+        )
+    return value.tolist()
+
+
 def _encode(value: Any, where: str) -> Any:
     if isinstance(value, np.generic):
-        return {_TAG: "scalar", "dtype": str(value.dtype), "value": value.item()}
+        plain = _plain(np.asarray(value), where)
+        return {_TAG: "scalar", "dtype": str(value.dtype), "value": plain}
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, np.ndarray):
-        if value.dtype == object:
-            raise ChainDeclarationError(f"{where}: an object array cannot be declared.")
-        return {_TAG: "ndarray", "dtype": str(value.dtype), "data": value.tolist()}
+        return {
+            _TAG: "ndarray",
+            "dtype": str(value.dtype),
+            "shape": list(value.shape),  # the data of an empty array does not tell
+            "data": _plain(value, where),
+        }
     if isinstance(value, list):
         return [_encode(v, f"{where}[{i}]") for i, v in enumerate(value)]
+    if isinstance(value, tuple) and hasattr(value, "_asdict"):  # a named tuple
+        config = _encode(value._asdict(), where)
+        return {_TAG: "object", "path": _path_of(value, where), "config": config}
     if isinstance(value, tuple):
         return {
             _TAG: "tuple",
             "items": [_encode(v, f"{where}[{i}]") for i, v in enumerate(value)],
         }
     if isinstance(value, (set, frozenset)):
+        if not (
+            all(isinstance(v, str) for v in value)
+            or all(isinstance(v, (int, float)) for v in value)
+        ):
+            raise ChainDeclarationError(
+                f"{where}: only a set of strings or of numbers can be declared."
+            )
         return {_TAG: "set", "items": sorted(value)}
     if isinstance(value, dict):
         if not all(isinstance(k, str) for k in value):
@@ -242,20 +269,29 @@ def save_chain(chain: Chain, path: str | Path) -> Path:
         ChainDeclarationError: If a step or argument cannot be declared; the
             message names it and the fix.
     """
-    from apairo.core.chain import _topological
+    from apairo.core.chain import _FILTERS, _topological
 
     nodes = _topological(chain._final)[::-1]  # sources first
     ids = {id(n): i for i, n in enumerate(nodes)}
+    # Two states of one source dataset (now, and as a cache() stored it) point
+    # to the first: on() gives them the same new source.
+    first: dict[int, int] = {}
+    for i, n in enumerate(nodes):
+        if n.op is None:
+            first.setdefault(n.source_id, i)
     out_nodes = []
     for i, n in enumerate(nodes):
         where = f"{n.label} (node {i})"
-        kwargs = {k: v for k, v in n.kwargs.items() if not k.startswith("_")}
+        # on() drops filters: their predicate or indices are not part of it.
+        args = () if n.op in _FILTERS else tuple(n.args)
+        kwargs = {} if n.op in _FILTERS else n.kwargs
+        kwargs = {k: v for k, v in kwargs.items() if not k.startswith("_")}
         out_nodes.append(
             {
                 "op": n.op,
                 "label": n.label,
                 "inputs": [ids[id(x)] for x in n.inputs],
-                "args": _encode(tuple(n.args), f"{where} args"),
+                "args": _encode(args, f"{where} args"),
                 "kwargs": _encode(kwargs, f"{where} kwargs"),
                 "steps": [
                     _encode(s, f"{where} step {j}") for j, s in enumerate(n.steps)
@@ -263,6 +299,7 @@ def save_chain(chain: Chain, path: str | Path) -> Path:
                 "drop": sorted(n.drop),
                 "keys": n.keys,
                 "opaque": n.opaque,
+                "source": first[n.source_id] if n.op is None else None,
                 "required": sorted(n.required) if n.required is not None else None,
             }
         )
@@ -328,6 +365,12 @@ def _import(path: str, trusted: tuple[str, ...]) -> Any:
     return obj
 
 
+def _from_plain(data: Any, dtype: str) -> np.ndarray:
+    if np.dtype(dtype).kind in "mM":
+        return np.asarray(data, dtype=np.int64).astype(dtype)
+    return np.asarray(data, dtype=dtype)
+
+
 def _decode(value: Any, trusted: tuple[str, ...]) -> Any:
     if isinstance(value, list):
         return [_decode(v, trusted) for v in value]
@@ -335,9 +378,10 @@ def _decode(value: Any, trusted: tuple[str, ...]) -> Any:
         return value
     tag = value.get(_TAG)
     if tag == "ndarray":
-        return np.asarray(value["data"], dtype=value["dtype"])
+        array = _from_plain(value["data"], value["dtype"])
+        return array.reshape(value.get("shape", array.shape))
     if tag == "scalar":
-        return np.dtype(value["dtype"]).type(value["value"])
+        return _from_plain(value["value"], value["dtype"])[()]
     if tag == "tuple":
         return tuple(_decode(v, trusted) for v in value["items"])
     if tag == "set":
@@ -424,7 +468,7 @@ def load_chain(path: str | Path, *, trusted: Iterable[str] = ()) -> Chain:
         )
     allowed = TRUSTED + tuple(trusted)
     nodes: list[_Node] = []
-    for raw in doc["nodes"]:
+    for i, raw in enumerate(doc["nodes"]):
         # The operation is called by name on the dataset: only the recorded
         # dataset methods, never an arbitrary attribute.
         if raw["op"] is not None and raw["op"] not in OPS:
@@ -446,6 +490,7 @@ def load_chain(path: str | Path, *, trusted: Iterable[str] = ()) -> Chain:
                 required=(
                     frozenset(raw["required"]) if raw["required"] is not None else None
                 ),
+                source_id=raw.get("source", i),
             )
         )
     _warn_versions(doc.get("packages", {}), path)
