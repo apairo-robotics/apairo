@@ -188,6 +188,17 @@ def _reads(loader, name: str) -> bool:
     return fmt is None or name in fmt.fields
 
 
+def _array_file_found(storage_dir: Path, name: str, loader) -> bool:
+    """Would loading find *name*? A file of that name, or for a format that
+    takes a glob there, a pattern matching exactly one."""
+    if (storage_dir / name).is_file():
+        return True
+    fmt = find_format(loader)
+    if not (name and fmt is not None and fmt._globs_array_file):
+        return False
+    return len(list(storage_dir.glob(name))) == 1
+
+
 def _verify_format_fields(key: str, meta: dict, storage_dir: Path) -> list[str]:
     """A field some format reads, set on a channel whose format does not."""
     fmt = find_format(meta.get("loader"))
@@ -417,19 +428,36 @@ class ConfigError(ValueError):
     not YAML, or not the mapping of channel entries the schema describes."""
 
 
-def _load_config(root_dir: Path) -> dict:
-    """``.apairo/channels.yaml`` as written, for :func:`verify_config`, which
-    reports each problem itself. An empty file reads as ``{}``."""
-    path = _channels_path(root_dir)
+def _parse_yaml(path: Path):
+    """The YAML of a sidecar file, or a :class:`ConfigError` naming the file and,
+    when the parser knows it, the line."""
     try:
         with open(path) as f:
-            data = yaml.safe_load(f)
+            return yaml.safe_load(f)
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f", line {mark.line + 1}" if mark is not None else ""
         raise ConfigError(
             f"{path} is not valid YAML{where}: {getattr(exc, 'problem', exc)}."
         ) from None
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path} is not readable as text: {exc}.") from None
+
+
+def _name_issues(channels: dict) -> list[str]:
+    """Channel names YAML did not read as strings (``0:``, ``on:``)."""
+    return [
+        f"channel name {name!r} is not a string; quote it"
+        for name in channels
+        if not isinstance(name, str)
+    ]
+
+
+def _load_config(root_dir: Path) -> dict:
+    """``.apairo/channels.yaml`` as written, for :func:`verify_config`, which
+    reports each problem itself. An empty file reads as ``{}``."""
+    path = _channels_path(root_dir)
+    data = _parse_yaml(path)
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -459,6 +487,8 @@ def read_config(root_dir: Path) -> dict:
             f"{path}: 'channels' must be a mapping of channel names to their "
             f"entries, not a {type(channels).__name__}."
         )
+    if wrong := _name_issues(channels):
+        raise ConfigError(f"{path}: {'; '.join(wrong)}.")
     for name, entry in channels.items():
         if not isinstance(entry, dict):
             raise ConfigError(
@@ -599,8 +629,7 @@ def read_declaration(path: str | Path) -> dict[str, dict]:
     surfaced by :func:`verify_declaration` / ``apairo status``).
     """
     path = Path(path)
-    with open(path) as f:
-        data = yaml.safe_load(f)
+    data = _parse_yaml(path)
     if (
         isinstance(data, dict)
         and data.get("channels") is None
@@ -612,6 +641,8 @@ def read_declaration(path: str | Path) -> dict[str, dict]:
             f"Declaration '{path}' must be a mapping with a 'channels' mapping "
             f"(the channels.yaml shape)."
         )
+    if wrong := _name_issues(data["channels"]):
+        raise ConfigError(f"Declaration '{path}': {'; '.join(wrong)}.")
     for key, meta in data["channels"].items():
         if not isinstance(meta, dict):
             raise ValueError(f"Declaration '{path}': channel '{key}' is not a mapping.")
@@ -668,13 +699,7 @@ def read_manifest(root_dir: str | Path) -> dict:
     path = _apairo_dir(Path(root_dir)) / DATASET_FILE
     if not path.exists():
         return {}
-    try:
-        with open(path) as f:
-            data = yaml.safe_load(f) or {}
-    except yaml.YAMLError as exc:
-        raise ConfigError(
-            f"{path} is not valid YAML: {getattr(exc, 'problem', exc)}."
-        ) from None
+    data = _parse_yaml(path) or {}
     if not isinstance(data, dict):
         raise ConfigError(
             f"{path} must be a mapping (class, name, sequences), not a "
@@ -1239,13 +1264,7 @@ def read_calibration(root_dir: str | Path) -> Calibration:
     out = Calibration()
     if not path.exists():
         return out
-    try:
-        with open(path) as f:
-            data = yaml.safe_load(f) or {}
-    except yaml.YAMLError as exc:
-        raise ConfigError(
-            f"{path} is not valid YAML: {getattr(exc, 'problem', exc)}."
-        ) from None
+    data = _parse_yaml(path) or {}
     if not isinstance(data, dict):
         raise ConfigError(f"{path} must be a mapping, not a {type(data).__name__}.")
     # A malformed entry is skipped, here and below: verify_calibration
@@ -1503,7 +1522,7 @@ def verify_config(root_dir: str | Path, declared: Iterable[str] = ()) -> list[st
 
         array_file = meta.get("array_file")
         if array_file is not None and _reads(loader, "array_file"):
-            if not (storage_dir / str(array_file)).is_file():
+            if not _array_file_found(storage_dir, str(array_file), loader):
                 issues.append(
                     f"Channel '{key}': array_file '{array_file}' not found in "
                     f"{storage_dir}"
@@ -1608,7 +1627,10 @@ def verify_declaration(
     if root_dir is not None and config_exists(Path(root_dir)):
         found = read_config(Path(root_dir)).get("channels", {})
         registered = {k: v for k, v in found.items() if isinstance(v, dict)}
+    issues += [f"{path.name}: {i}" for i in _name_issues(channels)]
     for key, meta in channels.items():
+        if not isinstance(key, str):
+            continue
         if not isinstance(meta, dict):
             issues.append(f"{path.name}: channel '{key}': entry is not a mapping")
             continue

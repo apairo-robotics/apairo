@@ -7,6 +7,19 @@ All notable changes to apairo are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- `apairo check` accepts an `array_file` glob matching one file for the `hdf5`
+  and `video` loaders, as loading does (the copy written by `apairo export
+  --declare reassemble` failed it).
+- `apairo status` on a root reads the sequences listed in
+  `.apairo/dataset.yaml`, as loading does, and reports the manifest's issues.
+- A sidecar or declaration that is not YAML, not UTF-8, or names a channel
+  with a non-string (`0:`) raises `ConfigError` naming the file, and the CLI
+  prints it instead of a traceback.
+- `apairo export` on a profiled dataset says that it covers the `RawDataset`
+  family only, instead of an empty message.
+
 ### From running apairo on eleven public datasets (2026-12-09)
 
 Each comes with a test built from the case that hit it.

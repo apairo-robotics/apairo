@@ -110,6 +110,8 @@ class Format:
     one_channel_per_file: ClassVar[bool] = False
     suffixes: ClassVar[bool] = False
     fields: ClassVar[frozenset[str]] = frozenset()
+    #: The loader reads ``array_file`` as a glob matching one file (containers).
+    _globs_array_file: ClassVar[bool] = False
     key_forms: ClassVar[frozenset[str]] = frozenset()
     priority: ClassVar[int] = 50
     write_suffix: ClassVar[str] = ""

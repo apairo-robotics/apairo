@@ -402,6 +402,7 @@ class Hdf5Format(Format):
     declaration splits into channels."""
 
     name = "hdf5"
+    _globs_array_file = True
     loader = Hdf5ArrayLoader
     extensions = HDF5_EXTENSIONS
     per_frame = False
@@ -511,6 +512,7 @@ class VideoFormat(Format):
     clock. Read-only: a re-encoded video would not read back unchanged."""
 
     name = "video"
+    _globs_array_file = True
     loader = VideoLoader
     extensions = VIDEO_EXTENSIONS
     per_frame = False
