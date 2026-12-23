@@ -7,6 +7,67 @@ All notable changes to apairo are documented here. The format is based on
 
 ## [Unreleased]
 
+### From the review of the chain and the views (2026-12-23)
+
+Behaviour changes, where the old result was empty, or an error at the first
+read:
+
+- **`filter_sequences()` raises `KeyError` on a name the dataset does not
+  have**, naming those it has; it gave an empty view. A sequence that an
+  earlier filter emptied is still accepted. Any collection of names works: a
+  set matched nothing.
+- **`inference()` refuses an output no sample holds**: a channel dropped with
+  `keep=False`, published by a training-only step or by a step registered
+  before `synchronize()`, or published before a `concat()`, which keeps the
+  channels its datasets list.
+- **`on()` refuses a `concat()` of variants of one source** (`ds.concat(ds2)`,
+  `ds2` having other steps): it gave the new recording once per variant. Parts
+  of one dataset (`ds.filter(a).concat(ds.filter(b))`), the same chain without
+  their filters, give the recording once, not once per part.
+- **`ds.sequence(id)[i]` on an asynchronous root applies the root's
+  transforms**, as `ds[id, i]`, documented as its shorthand, already did.
+- **`save()` refuses, by name, values it could not write or read back**:
+  complex, long double, bytes and structured numpy values, sets that mix types
+  or hold tuples, and a named tuple whose class cannot be imported (others now
+  reload as themselves, not as a plain tuple).
+
+Fixed, `concat()`, `window()` and the other views:
+
+- Concatenating two views of the same root keeps its sequence names; they
+  became `0/s1`, `1/s1`, and `filter_sequences(["s1"])` kept nothing. Names
+  are qualified only when two known recordings share one. A sequence folder
+  opened alone and its root are the same recording.
+- `window()` stops at the seam of a `concat()` also when `join()`,
+  `inference()` or another `window()` sits in between.
+- `filter(key, fn)` reads the stored channel on a `join()` and on a `concat()`
+  of views, as documented, not the transformed one.
+- `synchronize(method="nearest")` takes the last event of a repeated stamp also
+  before the channel's first event.
+
+Fixed, `inference()` and `on()`:
+
+- A `select()` no longer asks for a channel the outputs do not need:
+  `on()`, and `inference()` when the step making it was pruned, raised
+  `KeyError`.
+- `inference()` of a cache does not replay a step added in place, after
+  `cache()`, to the inference view it stored; a dataset joined with a cache of
+  its own past keeps both states.
+- A step registered before `synchronize()`, which does not apply it, no longer
+  hides a stored channel of the same name from `on()`. The summary lists it as
+  removed.
+- `on()` replays a chain that joins two branches of one source, one read again
+  after `filter().inference()`, and one with a step registered on a cache with
+  `in_place=False`; all were refused.
+- A channel published by a step on an inference view is one of its `outputs`,
+  so it is in the samples of `on()` too.
+- With an opaque step, `on()` synchronizes the source on the channels the
+  original had: an extra channel no longer drops frames.
+- `on()` a root does not read the channels the chain does not need, as on one
+  sequence.
+- An empty array keeps its shape in a saved chain, and dates and durations can
+  be read back. `save()` accepts a chain filtered with a lambda: filters are
+  not part of it.
+
 ### From running apairo on eleven public datasets (2026-12-09)
 
 Each comes with a test built from the case that hit it.
