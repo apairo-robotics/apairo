@@ -87,9 +87,15 @@ channels:
 | `decode` | no | `video`: the `array` is one value holding an encoded video (MP4 bytes), and frame `i` is its `i`-th decoded frame. `hdf5` only. |
 | `fields` | no | The field contract of a `pcd` channel, e.g. `[x, y, z, intensity]`. A PCD header is self-describing, so two frames may declare different fields; naming them here selects those columns in that order, making the channel's width a declared property rather than a per-file accident. A frame missing one raises, naming both sets. Omitted, every field the file declares is returned in header order. For `csv`, the table columns to keep, by header name. `pcd` and `csv` only. |
 | `key` | no | Where the channel's clock comes from, when it is not a `timestamps.txt`: `{name: <regex>}` parses it from each frame's filename (per-frame formats), `{file: <name>}` reads a sidecar of one timestamp per frame, `{column: <index or name>}` takes a table column (`csv`), `{array: <path>}` an array of the same container file (`hdf5`), `{pts: true}` a video's presentation timestamps (`video`) -- with `units`/`scale` where they apply. A form a format plugin provides is accepted on its channels. See [the `key` field](bring-your-own-dataset.md#the-key-field). |
-| `order` | no | The frame order of a per-frame channel, as a filename regex `{name: <regex>}`: the matching files, sorted by the regex's first capture group. See [the `order` field](bring-your-own-dataset.md#the-order-field). |
+| `order` | no | The frame order of a per-frame channel, as a filename regex `{name: <regex>}`: the matching files, sorted by its captured numbers in turn. See [the `order` field](bring-your-own-dataset.md#the-order-field). |
 | `latency` | no | How long before its timestamp each frame was captured, in seconds: a sensor's transport delay (`0.008416` for an IMU forwarded by a microcontroller). The channel's clock -- whatever its source -- is moved back by it before anything is aligned to it; a channel borrowing this clock, or a suffixed sub-channel sharing its directory, gets the corrected one. A finite number; YAML's `8e-3` string is read as one. |
 | `recipe` | no | Machine provenance written by `run_preprocess`: a hash of the preprocessor's declared configuration, which `reuse=True` compares. Never declared by hand. |
+| `frame_order` | no | Machine provenance written by `run_preprocess`: the version of the [frame order](bring-your-own-dataset.md#the-order-field) the output's rows follow (`2` now). An output without it, computed from a channel whose frames are read in another order since apairo 0.11, warns when it is loaded: recompute it, or, once you have checked its rows, write `frame_order: 2` in its entry. |
+
+Beside `version` and `channels`, the `channels.yaml` of a profiled dataset may
+hold `removed`, the channels taken out with `apairo channel remove`: the profile
+still names them, and this keeps them out of the default channels. Registering
+such a channel, or `init`, brings it back.
 
 ## `apairo.yaml` — the declaration (human-owned)
 

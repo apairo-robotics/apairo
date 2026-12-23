@@ -7,6 +7,56 @@ All notable changes to apairo are documented here. The format is based on
 
 ## [Unreleased]
 
+### Upgrading from 0.11
+
+- **Recompute outputs of `run_preprocess` whose source has unpadded frame
+  names.** Two orders have changed: a base channel with suffixed variants beside
+  it (`0.npy`, `0_intensity.npy`) is read in numeric order, not by name, and an
+  `order` regex sorts on every captured group, not on the first one. Row `i` of
+  an output stored by 0.11 is then the output of another frame. Loading such an
+  output warns and names it; `ds.run_preprocess(<preprocessor>, overwrite=True)`
+  recomputes it, and `reuse=True` no longer keeps it. Zero-padded names are
+  unchanged. Two cases cannot be recognised: an output with another number of
+  rows than its source has frames, and one you stored without `run_preprocess`
+  and registered as raw.
+- If you wrote a `timestamps.txt` to match the old order of such names, rewrite
+  it in frame order.
+
+### Root or sequence, and the order of frames (2026-12-23)
+
+- One rule tells a sequence from a root, for opening, `init`, `status` and
+  `check` alike (`directory_role`). A folder with channels that have a
+  `timestamps.txt` is a sequence whatever lies beside them: `camera/left/` no
+  longer turns it into a root of `camera` alone. The channels left unread are
+  named in a warning.
+- Opening one folder of tables of a root no longer drops its siblings from it.
+  A folder left out of a root because its files have no clock is named in a
+  warning; `apairo init` lists the sequences and silences it.
+- A root's own `apairo.yaml` recognises its sequences as `declare=` does: nested
+  channels (`lidar/data`) and container files (`*.h5`).
+- `apairo init` on a root with a stray folder (`calib/K.npy`) no longer turns it
+  into a sequence, and `init --force` frees one that was.
+- `apairo init` updates `dataset.yaml` in one step under the lock, and keeps the
+  fields it does not write (`class`).
+- A directory that cannot be listed (`lost+found`) is ignored.
+- Channels set aside for having no clock give one warning for the whole root,
+  which says that a channel clockless in some sequences is left out of every
+  sequence by `synchronize()`.
+- A channel named `<sec>_<ms>` opened once before its `key` was declared loads
+  all its frames: the milliseconds registered as suffixes no longer exclude them.
+- Decimal frame names (`1305031102.2`, `1305031102.175304`) sort as the numbers
+  they write under a `key` or `order` regex.
+- A suffixed variant follows the `key`/`order` regex of its base channel, so both
+  hold the same frame at the same row.
+- Sequences whose names are equal as numbers (`demo_1`, `demo_01`) have the same
+  order on every machine.
+- `remove_channel` on a profiled dataset keeps the channel out of the default
+  ones (a `removed` list in `channels.yaml`); `init` or registering it brings it
+  back.
+- A malformed `dataset.yaml` no longer prevents opening a profiled dataset.
+- Opening a profiled dataset with a `times.txt` longer than its frames checks it
+  once per sequence, not once per frame.
+
 ### From running apairo on eleven public datasets (2026-12-09)
 
 Each comes with a test built from the case that hit it.
@@ -48,8 +98,9 @@ Each comes with a test built from the case that hit it.
   hook, empty by default), instead of passing a wider layout silently.
 - A plugin format with `one_channel_per_file` no longer claims, as channels,
   the frame files that a frame format already reads in the same directory.
-- A declaration with no `channels` key (a bare `version: 1`) is read as
-  declaring nothing instead of being refused.
+- A declaration with no `channels` key and nothing else (a bare `version: 1`)
+  is read as declaring nothing instead of being refused. One with another key
+  (`channel:`, or a channel at the top level) is still refused, by name.
 - Fixed: channels_needed() no longer counts the output of a window reducer as
   a channel the source must provide, so on() replays such chains.
 - Added: synchronize() warns, naming the channel and the count, when a channel

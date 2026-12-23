@@ -241,7 +241,10 @@ That is a real recording: a KUKA arm's IMU, orientation and force/torque sensor
 on three clocks ([Zenodo 10.5281/zenodo.11096791](https://doi.org/10.5281/zenodo.11096791)).
 
 A directory with a sub-directory keeps its meaning -- a sequence whose channels
-are its sub-directories, or a root. A table lying beside channel directories (a
+are its sub-directories, or a root. When it could be either, a channel directory
+with a `timestamps.txt` right under it makes it a sequence, and a sub-directory
+holding channel directories of its own (`camera/left`) is then not read: apairo
+names it, and a declaration (`directory: camera/left`) loads it. A table lying beside channel directories (a
 KITTI-style `poses.txt`) is not picked up on its own; declare it with
 `directory: "."` and `array_file`, as the [TUM RGB-D guide](tum-rgbd.md) does.
 
@@ -254,12 +257,15 @@ enumerated and in what order, independently of how the key is computed.
 
 `order: {name: <regex>}` — the files whose stem matches, sorted
 **numerically on every captured group** (`<sec>_<ms>` stems sort by seconds,
-then milliseconds, however they are padded); ties fall back to the name.
+then milliseconds, however they are padded); ties fall back to the name. A group
+that follows a `.` is a decimal fraction: `100.175` comes before `100.2`.
 
 You rarely set it, because it defaults sensibly:
 
-- absent **and** `key: {name: ...}` is set → `order` reuses the key's `name`
-  regex;
+- absent **and** `key: {name: ...}` is set → the key's `name` regex picks the
+  files, sorted by the key itself;
+- on a suffixed variant (`f3_intensity.npy`) → the order of its base channel, so
+  both hold the same frame at the same row;
 - absent otherwise → the default frame-file convention (`is_frame_file`, which
   reserves `_` for suffixes and sorts numerically).
 
