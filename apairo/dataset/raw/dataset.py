@@ -388,6 +388,7 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         sources: list[str] | None = None,
         recipe: str | None = None,
         frame_order: int | None = None,
+        sync: dict | None = None,
     ) -> None:
         """:meth:`ConfigurableDataset.register_channel`, on a sequence that may
         never have been opened: see :meth:`_seed_registry`."""
@@ -400,6 +401,7 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
             sources=sources,
             recipe=recipe,
             frame_order=frame_order,
+            sync=sync,
         )
 
     @classmethod
