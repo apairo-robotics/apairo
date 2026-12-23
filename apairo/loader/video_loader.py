@@ -4,14 +4,17 @@ frame in presentation order, an ``(H, W, 3)`` uint8 RGB array.
 A video is decoded with PyAV (``pip install apairo[video]``), imported when a
 frame is first read. Its packets are indexed once, without decoding: their
 presentation timestamps give the frame order and the clock, and the keyframes
-are where a seek can land. Reading frame ``i`` then seeks to the last keyframe
-at or before it and decodes forward; reading frame ``i + 1`` next continues the
+are where a seek can land. In H.264 only an IDR picture or a recovery point
+that needs no earlier frame counts as one: the others (intra refresh) would
+give wrong pixels. Reading frame ``i`` then seeks to the last keyframe at or
+before it and decodes forward, from the start of the stream if that fails; reading frame ``i + 1`` next continues the
 same decoder, so a sequential pass decodes each frame once.
 
 The source is a file or the encoded bytes themselves (a video stored inside a
 container, as REASSEMBLE's cameras are in its HDF5 files). A decoder is opened
-lazily, once per process: it does not survive a ``fork``. Reads are serialized
-by a lock, so a reader can be shared by several threads.
+lazily, once per process: it does not survive a ``fork``, and only the most
+recently read ones stay open (:mod:`apairo.loader._bounded`). Reads are
+serialized by a lock, so a reader can be shared by several threads.
 """
 
 from __future__ import annotations
@@ -22,11 +25,12 @@ import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
 from apairo.core.abstract_loader import AbstractLoader
+from apairo.loader import _bounded
 
 EXTENSIONS = frozenset({".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v"})
 
@@ -42,6 +46,51 @@ _FORK_HOOK = False
 # PyAV releases before 16 (at least) do not know ``threads`` in ``reformat``;
 # cleared by the first call that finds it out.
 _REFORMAT_THREADS = True
+
+
+def _is_seek_point(data: bytes, length_size: int) -> bool:
+    """Whether decoding can start at this H.264 packet and give exact frames.
+
+    True for an IDR picture, and for a recovery point with a zero count (an
+    open GOP). A recovery point with a count, as intra refresh writes them,
+    gives frames that may differ from the ones a sequential read decodes.
+
+    Args:
+        data: The packet.
+        length_size: Bytes of the length before each NAL unit (MP4, MKV), or 0
+            for units separated by start codes (AVI, MPEG-TS, raw).
+    """
+    if length_size:
+        units, at = [], 0
+        while at + length_size < len(data):
+            size = int.from_bytes(data[at : at + length_size], "big")
+            units.append(data[at + length_size : at + length_size + size])
+            at += length_size + size
+    else:
+        units = data.split(b"\x00\x00\x01")
+    exact = False
+    for unit in units:
+        if not unit:
+            continue
+        kind = unit[0] & 0x1F
+        if kind == 5:  # IDR slice
+            return True
+        if kind == 6:  # SEI: (type, size, payload) messages
+            body = unit[1:].replace(b"\x00\x00\x03", b"\x00\x00")
+            at = 0
+            while at + 1 < len(body):
+                header = []
+                for _ in range(2):  # both coded as a run of 0xff plus a byte
+                    value = 0
+                    while at < len(body) - 1 and body[at] == 0xFF:
+                        value, at = value + 255, at + 1
+                    header.append(value + body[at])
+                    at += 1
+                if header[0] == 6 and at < len(body):
+                    # recovery_frame_cnt is an ue(v): zero is a single 1 bit
+                    exact = bool(body[at] & 0x80)
+                at += header[1]
+    return exact
 
 
 def _av():
@@ -74,8 +123,10 @@ class VideoReader:
         self._decoder: Any = None
         self._next = -1  # index of the frame the open decoder yields next
         self._checked = False  # pts matched against the decoded frames, at first read
-        self._lock = threading.RLock()
+        self._lock = threading.Lock()
         self._index()
+        self._close()  # reopened on the first read: a root has many videos
+        _bounded.register(self)
 
     # -------------------------------------------------------------- opening
 
@@ -98,13 +149,42 @@ class VideoReader:
             self._pid = os.getpid()
         return self._container, self._stream
 
+    def _close(self) -> None:
+        self._decoder = None
+        if self._container is not None and self._pid == os.getpid():
+            self._container.close()
+        self._container = self._stream = None
+        self._next = -1
+
+    def _release(self) -> bool:
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            self._close()
+        finally:
+            self._lock.release()
+        return True
+
+    def _forked(self) -> None:
+        self._lock = threading.Lock()  # a thread of the parent may hold it
+        if self._container is not None:
+            _INHERITED.append((self._container, self._stream, self._decoder))
+        self._container = self._stream = self._decoder = None
+        self._next = -1
+
     def _index(self) -> None:
         container, stream = self._open()
         pts, keys = [], []
+        h264 = stream.codec_context.name == "h264"
+        extra = stream.codec_context.extradata or b""
+        # An avcC header (MP4, MKV) says how long the NAL length fields are.
+        length_size = (extra[4] & 3) + 1 if len(extra) > 4 and extra[0] == 1 else 0
         for packet in container.demux(stream):
             if packet.pts is None:  # the flush packet
                 continue
-            if packet.is_keyframe:  # a seek lands there, shown or not
+            if packet.is_keyframe and (  # a seek lands there, shown or not
+                not h264 or _is_seek_point(bytes(packet), length_size)
+            ):
                 keys.append(packet.pts)
             if not packet.is_discard:  # pre-roll an edit list hides is no frame
                 pts.append(packet.pts)
@@ -117,9 +197,6 @@ class VideoReader:
             stream.codec_context.width,
             stream.codec_context.height,
         )
-        self._container.seek(0, stream=stream)  # demuxing consumed the file
-        self._decoder = None
-        self._next = -1
 
     def _check_pts(self, probe: int = 32) -> None:
         """Refuse a file whose packet timestamps differ from its decoded frames'
@@ -158,24 +235,47 @@ class VideoReader:
             if not self._checked:  # on the first read, not on every open
                 self._check_pts()
                 self._checked = True
+            _bounded.OPEN.use(self)
             target = int(self.pts[idx])
-            if self._decoder is None or idx != self._next:
-                key = int(
-                    self._keyframes[
-                        np.searchsorted(self._keyframes, target, side="right") - 1
-                    ]
-                )
-                container.seek(key, stream=stream, backward=True, any_frame=False)
-                self._decoder = container.decode(stream)
-            for frame in self._decoder:
-                if frame.pts is None or frame.pts < target:
-                    continue
-                if frame.pts > target:  # the requested frame was not decodable
-                    break
-                self._next = idx + 1
-                return self._rgb(frame)
-            self._decoder = None
-            raise ValueError(f"frame {idx} (pts {target}) could not be decoded")
+            frame = None
+            if self._decoder is not None and idx == self._next:
+                frame = self._until(target, 0)
+            if frame is None:
+                # Frames sharing a timestamp are told apart by their order, and
+                # the seek must land before the first of them.
+                first = int(np.searchsorted(self.pts, target))
+                rank = idx - first
+                shared = np.searchsorted(self.pts, target, side="right") - first > 1
+                side: Literal["left", "right"] = "left" if shared else "right"
+                at = int(np.searchsorted(self._keyframes, target, side=side)) - 1
+                if at >= 0:
+                    key = int(self._keyframes[at])
+                    container.seek(key, stream=stream, backward=True, any_frame=False)
+                    self._decoder = container.decode(stream)
+                    frame = self._until(target, rank)
+                if frame is None:  # from the start: a seek there can miss it
+                    self._close()
+                    container, stream = self._open()
+                    self._decoder = container.decode(stream)
+                    frame = self._until(target, rank)
+            if frame is None:
+                self._decoder = None
+                raise ValueError(f"frame {idx} (pts {target}) could not be decoded")
+            self._next = idx + 1
+            return self._rgb(frame)
+
+    def _until(self, target: int, skip: int) -> Any:
+        """The frame at ``target`` after ``skip`` others at it, decoding on from
+        where the decoder is; None if the stream goes past it."""
+        for frame in self._decoder:
+            if frame.pts is None or frame.pts < target:
+                continue
+            if frame.pts > target:  # the requested frame was not decodable
+                break
+            if not skip:
+                return frame
+            skip -= 1
+        return None
 
     @staticmethod
     def _rgb(frame) -> np.ndarray:
@@ -196,7 +296,8 @@ class VideoReader:
 
     def __setstate__(self, state):
         self.__dict__.update(state)
-        self._lock = threading.RLock()
+        self._lock = threading.Lock()
+        _bounded.register(self)
 
 
 def locate_video(directory: Path, name: str | None) -> Path:
