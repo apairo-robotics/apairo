@@ -113,7 +113,9 @@ reads such a value as a channel of frames, decoded on access:
 
 Frame `i` is the video's `i`-th frame, `(H, W, 3)` uint8 RGB, and the clock is
 REASSEMBLE's own, one stamp per frame. Reading frames in order decodes each
-once; a jump decodes from the nearest keyframe before it. On the camera clock,
+once; a jump decodes from the nearest keyframe before it (an H.264 video encoded
+with intra refresh has only its first: a jump decodes from the start). On the
+camera clock,
 every frame gets the force, joints and pose of its instant:
 
 ```python

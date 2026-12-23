@@ -207,6 +207,25 @@ files are deleted.
   directory. The default suits a format whose files are named by extension; a
   stacked format with no extension may override it.
 
+### What the loaders keep open, and video random access
+
+- At most 32 HDF5 files and video decoders stay open per process, the least
+  recently read closed first and reopened on the next read. A root of videos no
+  longer holds one descriptor per video from construction, and reading every
+  frame of many recordings no longer ends in "Too many open files".
+- The rows kept from zarr chunks are bounded to 256 MiB per process instead of
+  8 MiB per channel per sequence. A window no longer straddles two chunks, and
+  a chunk of up to 32 MiB is read whole.
+- `video`: an H.264 video encoded with intra refresh returned wrong pixels, or
+  failed, for some frames read out of order. Only pictures that need no earlier
+  frame are seeked to now; such a video has one, so a jump decodes from its
+  start (re-encode it with IDR keyframes if that is too slow). A seek that does
+  not reach its frame, as in MPEG-TS, is retried from the start.
+- `video`: of two frames sharing a timestamp, the second returned the first
+  when read out of order.
+- A process forked while another thread was reading a video no longer
+  deadlocks on its first read.
+
 ### From running apairo on eleven public datasets (2026-12-09)
 
 Each comes with a test built from the case that hit it.
