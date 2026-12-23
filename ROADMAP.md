@@ -33,7 +33,7 @@ about a day, **M** a few days, **L** a week or more.
 | R6 | Manipulation example: the KUKA F/T and IMU logs, and `latency` | M | W44–W45 (26 Oct) | ✅ in 0.9.0 |
 | R7 | Persist a `synchronize()` result | M | W45 (2 Nov) | ✅ in 0.9.0 |
 | R8 | Release 0.9.0 | S | W46 (9 Nov) | ✅ released 2026-10-29 |
-| R9 | Multi-channel preprocess over a synchronisation (tier 2) | M | after 0.9.0 | on branch `feat/preprocess-sync-view`, awaiting the author's review |
+| R9 | Multi-channel preprocess over a synchronisation (tier 2) | M | 0.12 | ✅ released in 0.12.0 |
 | U1 | `ds[-1]`, `print(ds)`, `sample[key]` | S | W43 (19 Oct) | ✅ in 0.9.0 |
 | U2 | Installation names the ecosystem | S | W43 (19 Oct) | ✅ in 0.9.0 |
 | U3 | KITTI Odometry through `SemanticKittiDataset` | S | after 0.9.0 | structure checked, real sequence owed |
@@ -48,13 +48,13 @@ about a day, **M** a few days, **L** a week or more.
 | I1 | `transform()` without `in_place` is deprecated | S | 0.10 | ✅ released in 0.10.0 |
 | I2 | `AccumulateFrames` deprecated for `window` + `StackByPose` | S | `apairo_transform` 0.3 | ✅ released in `apairo_transform` 0.3.0 |
 | I3 | The satellites assign the result of `transform()` | S | before 0.10 | ✅ done (`apairo_rr`, archived, keeps its commit local) |
-| I4 | `transform()` returns a new dataset by default | S | 0.12 | on branch `feat/i4-transform-returns-new`, not merged |
+| I4 | `transform()` returns a new dataset by default | S | 0.12 | ✅ released in 0.12.0 |
 | I5 | `cache()` keeps the recipe | M | 0.10 | ✅ released in 0.10.0 |
 | I6 | Steps declare what they read and write; `inference = False` | M | 0.10 | ✅ released in 0.10.0 |
 | I7 | `.inference(outputs=...)` | L | 0.10 | ✅ released in 0.10.0 |
 | I8 | `BagDataset` and `.on(source)`: the bag parity test | L | 0.10 | ✅ released in 0.10.0; `BagDataset` in `apairo-ros` 0.1.0 |
 | I9 | `.save()` and `load_chain()`, a declared chain | M | 0.10 | ✅ released in 0.10.0 |
-| I10 | `apairo_ros.live`: the chain in a live ROS 2 node | L | November | in progress (`apairo_ros` branch `feat/live`, draft PR #2, rebased on 0.1.1; untested under ROS 2) |
+| I10 | `apairo_ros.live`: the chain in a live ROS 2 node | L | November | in progress (`apairo_ros` draft PR #5; untested under ROS 2) |
 
 ---
 
@@ -985,3 +985,9 @@ The public API and the `.apairo` format are declared stable at 1.0
 - **2026-12-23**: R9 added, from "After 0.9": a preprocess over a
   synchronisation (`run_preprocess(..., sync=...)`). It is on the branch
   `feat/preprocess-sync-view`, unmerged, awaiting the author's review.
+- **2026-12-23**: 0.12.0 prepared: the fixes of the reviews of 2026-12-09 and
+  2026-12-23 and of the runs on eleven public datasets, I4 and R9. The test
+  suites of the satellites on PyPI (`apairo-transform` 0.3.1,
+  `apairo-preprocess` 0.4.0, `apairo-visu` 0.1.1, `apairo-ros` 0.1.1) give the
+  same results on it as on 0.11.0. Next: the satellites' own releases, from
+  their draft PRs.
