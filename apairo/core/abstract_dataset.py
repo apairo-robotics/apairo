@@ -438,8 +438,10 @@ class AbstractDataset(ABC):
         Args:
             dest: Destination root directory. Created if absent; must be empty
                 unless *overwrite* is set.
-            overwrite: Replace a non-empty *dest*, deleted once nothing can
-                refuse the export any more.
+            overwrite: Replace a previous export at *dest*, deleted once nothing
+                can refuse the new one any more. Any other non-empty directory is
+                refused, and so is an export to which a file, a sequence or a
+                channel was added since.
             link: Hardlink data files when *dest* is on the source filesystem
                 (near-free), falling back to a copy otherwise. Hardlinks share
                 inodes -- safe for apairo's write-once frames.

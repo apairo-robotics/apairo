@@ -19,6 +19,12 @@ All notable changes to apairo are documented here. The format is based on
   unchanged. Two cases cannot be recognised: an output with another number of
   rows than its source has frames, and one you stored without `run_preprocess`
   and registered as raw.
+- **`export(dest, overwrite=True)` and `apairo export --overwrite` delete only an
+  export.** They cleared any non-empty directory. A directory `export()` did not
+  write is now refused with `FileExistsError`, and so is an export to which
+  something was added since (a channel computed in it, a file). What it wrote is
+  recorded in `.apairo/export.yaml`; exports made by 0.11.0 or older have none, so
+  delete those yourself before exporting over them.
 - If you wrote a `timestamps.txt` to match the old order of such names, rewrite
   it in frame order.
 

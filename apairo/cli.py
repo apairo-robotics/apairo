@@ -1876,7 +1876,8 @@ def _build_parser(plugin_names) -> argparse.ArgumentParser:
     )
     p_export.add_argument("src", help="source dataset root or sequence directory")
     p_export.add_argument(
-        "dest", help="destination root (created; must be empty unless --overwrite)"
+        "dest",
+        help="destination root (created; must be empty, or an export with --overwrite)",
     )
     p_export.add_argument(
         "--keys",
@@ -1898,7 +1899,7 @@ def _build_parser(plugin_names) -> argparse.ArgumentParser:
         help="sequence ids to include (default: all)",
     )
     p_export.add_argument(
-        "--overwrite", action="store_true", help="replace a non-empty destination"
+        "--overwrite", action="store_true", help="replace a previous export"
     )
     p_export.add_argument(
         "--link",

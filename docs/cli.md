@@ -531,8 +531,13 @@ apairo export /data/barakuda /data/barakuda_lidar --keys lidar pose --sequences 
 |---|---|
 | `--keys CHANNEL ...` | Channels to include (default: all) |
 | `--sequences ID ...` | Sequence ids to include (default: all) |
-| `--overwrite` | Replace a non-empty destination |
+| `--overwrite` | Replace a previous export at the destination |
 | `--link` | Hardlink data files on the same filesystem (near-free; falls back to copy) |
+
+`--overwrite` deletes nothing but an export: a directory `apairo export` did not
+write is refused, and so is an export to which a file, a sequence or a channel was
+added since. An export made by apairo 0.11.0 or older is not recognised: delete it
+yourself.
 
 The destination is cleared only once the export can no longer be refused, and
 never when the source reads data in it, through a symbolic link for instance.

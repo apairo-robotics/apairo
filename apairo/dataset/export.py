@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 from apairo.core.config import (
     CALIBRATION_FILE,
@@ -38,6 +39,11 @@ from apairo.core.config import (
     write_config,
 )
 from apairo.core.formats import get_format
+
+# Written first in every export, under .apairo: its sequences, and the entries of
+# each. It is what tells an export, which overwrite=True may delete, from any
+# other directory, and what was added to it since.
+_EXPORT_FILE = "export.yaml"
 
 
 def export_dataset(
@@ -134,6 +140,8 @@ def export_dataset(
         for seq, d in src_seq_dirs.items()
     }
     _refuse_overlap(root, src_seq_dirs, declared, dest, replace=replace)
+    if replace:
+        _refuse_unless_export(dest)
     selected = set(keys)
     plans = {
         seq_id: _plan_sequence(
@@ -153,7 +161,13 @@ def export_dataset(
     #    genuine incremental 'update' mode belongs in a separate, explicit option.
     if replace:
         shutil.rmtree(dest)
-    dest.mkdir(parents=True, exist_ok=True)
+    (dest / CONFIG_DIR).mkdir(parents=True, exist_ok=True)
+    (dest / CONFIG_DIR / _EXPORT_FILE).write_text(
+        yaml.safe_dump(
+            {"version": 1, "sequences": {s: p.entries() for s, p in plans.items()}}
+        ),
+        encoding="utf-8",
+    )
     for seq_id, plan in plans.items():
         _export_sequence(src_seq_dirs[seq_id], dest / seq_id, plan, link=link)
 
@@ -161,6 +175,38 @@ def export_dataset(
     name = getattr(src, "name", None) if src._is_root else None
     RawDataset._write_manifest(dest, name=name)
     return dest
+
+
+def _refuse_unless_export(dest: Path) -> None:
+    """``overwrite=True`` deletes the destination: only an export may go that
+    way, and only while it holds nothing, at its top level or that of a
+    sequence, beside what export() wrote."""
+    marker = dest / CONFIG_DIR / _EXPORT_FILE
+    try:
+        written = yaml.safe_load(marker.read_text(encoding="utf-8"))["sequences"]
+        known = {str(seq): {CONFIG_DIR, *names} for seq, names in written.items()}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError):
+        raise FileExistsError(
+            f"Destination '{dest}' was not written by export() (no readable "
+            f"{CONFIG_DIR}/{_EXPORT_FILE}; exports of apairo 0.11.0 and older have "
+            f"none), so overwrite=True does not delete it. Delete it yourself if "
+            f"it can go, or choose another directory."
+        ) from None
+    others = [
+        p.name for p in dest.iterdir() if p.name != CONFIG_DIR and p.name not in known
+    ]
+    for seq, names in known.items():
+        if (dest / seq).is_dir():
+            others += [
+                f"{seq}/{p.name}" for p in (dest / seq).iterdir() if p.name not in names
+            ]
+    if others:
+        raise FileExistsError(
+            f"Destination '{dest}' is an export, but holds what export() did not "
+            f"write: {', '.join(sorted(others)[:5])}"
+            f"{', ...' if len(others) > 5 else ''}. overwrite=True would delete it: "
+            f"move it first."
+        )
 
 
 def _effective_channels(
@@ -253,6 +299,11 @@ class _SequencePlan:
     trees: list[str] = field(default_factory=list)  # channel directories
     files: list[Path] = field(default_factory=list)  # beside them
     clocks: dict[str, np.ndarray] = field(default_factory=dict)  # path: clock
+
+    def entries(self) -> list[str]:
+        """What the copy holds at its top level, beside ``.apairo``."""
+        paths = [*self.trees, *(f.name for f in self.files), *self.clocks]
+        return sorted({Path(p).parts[0] for p in paths})
 
 
 def _plan_sequence(
