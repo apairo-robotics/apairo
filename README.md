@@ -213,6 +213,7 @@ See [`apairo_preprocess`](https://github.com/apairo-robotics/apairo_preprocess) 
 Apply callables at access time — no disk writes.
 
 ```python
+# transform() returns a new dataset: keep it (in_place=True modifies ds instead)
 # Per-channel
 ds = ds.transform("lidar", RangeFilter(max=50.0))
 

@@ -133,13 +133,6 @@ def train():
     return ds.transform(Model(), in_place=False)
 
 
-@pytest.fixture(autouse=True)
-def _no_in_place_warning():
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", FutureWarning)
-        yield
-
-
 def _values(ds, key="pred"):
     return [ds[i].data[key] for i in range(len(ds))]
 
@@ -571,9 +564,7 @@ def test_inference_of_a_cache_ignores_steps_added_to_the_parent_after_cache():
     """
     ds = _stream().synchronize(reference="lidar")
     cached = ds.cache()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", FutureWarning)
-        ds.transform("lidar", Scale(10.0), in_place=True)
+    ds.transform("lidar", Scale(10.0), in_place=True)
     view = cached.inference("lidar")
     assert np.array_equal(_values(view, "lidar"), _values(cached, "lidar"))
 

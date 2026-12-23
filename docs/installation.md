@@ -57,10 +57,10 @@ the installed ones under "ecosystem commands".
 
 | Package | What it does | Command |
 |---|---|---|
-| [`apairo_ros`](https://github.com/apairo-robotics/apairo_ros) | ROS bags to an apairo dataset, with its `.apairo` sidecars, from an interactive TUI or flags; or read in place (`BagDataset`) | `apairo ros` |
-| [`apairo_transform`](https://github.com/apairo-robotics/apairo_transform) | Ready-made [transforms](transform.md) and augmentations, and the interpolators for [`synchronize()`](synchronization.md#interpolating-continuous-channels) | — |
-| [`apairo_preprocess`](https://github.com/apairo-robotics/apairo_preprocess) | Ready-made [preprocessors](preprocessing.md): lidar odometry, ground segmentation, lidar–camera projection, traversability ground truth | — |
-| [`apairo_visu`](https://github.com/apairo-robotics/apairo_visu) | Viewers, each behind its own extra | `apairo visu`, `apairo studio`, `apairo rerun` |
+| [`apairo_ros`](ecosystem/apairo_ros.md) | ROS bags to an apairo dataset, with its `.apairo` sidecars, from an interactive TUI or flags; or read in place (`BagDataset`) | `apairo ros` |
+| [`apairo_transform`](ecosystem/apairo_transform.md) | Ready-made [transforms](transform.md) and augmentations, and the interpolators for [`synchronize()`](synchronization.md#interpolating-continuous-channels) | — |
+| [`apairo_preprocess`](ecosystem/apairo_preprocess.md) | Ready-made [preprocessors](preprocessing.md): lidar odometry, ground segmentation, lidar–camera projection, traversability ground truth | — |
+| [`apairo_visu`](ecosystem/apairo_visu.md) | Viewers, each behind its own extra | `apairo visu`, `apairo studio`, `apairo rerun` |
 
 Each one installs as an extra of apairo, or on its own:
 
@@ -89,7 +89,8 @@ pip install "apairo-visu[studio]"
 pip install "apairo-visu[rerun]"
 ```
 
-Each tool's README holds its full documentation.
+The [Ecosystem](ecosystem/index.md) pages give each tool's commands, examples
+and API; its README holds the rest.
 
 ## From source
 

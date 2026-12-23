@@ -385,7 +385,8 @@ consumers can reconstruct the relative view shown in the table:
   },
   "untracked": {},
   "events": 400,
-  "issues": []
+  "issues": [],
+  "warnings": []
 }
 ```
 
@@ -511,6 +512,10 @@ An unknown field does not stop loading: `RawDataset` ignores it. `check` still
 reports it as an issue (`unknown field 'x' (ignored -- not in the version 1
 schema)`) and exits with status 1, so a `check` run in CI fails on a field added
 by another tool.
+
+What is odd but reads as written, such as the subnormal values of a `csv` table,
+is listed as a **warning** (`warnings` in `--json`), and `check` exits with
+status 0.
 
 ---
 

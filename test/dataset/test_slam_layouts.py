@@ -136,7 +136,7 @@ def test_status_and_check_read_the_layout_through_an_external_declaration(tum, c
 
     code, out = _cli(["check", str(tum), "--declare", declaration, "--json"], capsys)
     assert code == 0, out
-    assert json.loads(out) == {"ok": True, "issues": []}
+    assert json.loads(out) == {"ok": True, "issues": [], "warnings": []}
 
     _, out = _cli(["status", str(tum), "--declare", declaration, "--json"], capsys)
     channels = json.loads(out)["channels"]

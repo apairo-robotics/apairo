@@ -213,6 +213,47 @@ files are deleted.
   directory. The default suits a format whose files are named by extension; a
   stacked format with no extension may override it.
 
+- **`transform()` returns a new dataset** and leaves the one it is called on
+  unchanged: `in_place` now defaults to `False`, and the `FutureWarning` is
+  gone. **A call whose result you ignore does nothing, silently.** In
+  `ds.transform(f)` followed by `ds[0]`, the sample comes back without `f`:
+  values are raw, and a channel named by `output=` (or by a preprocessor) is
+  absent. Write `ds = ds.transform(f)`, or pass `in_place=True` to keep
+  modifying `ds`.
+- What else relied on the old default: `a = ds.transform(f)` and
+  `b = ds.transform(g)` are now two independent datasets instead of `ds` with
+  both steps; a view or a concat built from `ds` no longer sees a step added
+  after it; a function of yours that registers steps on the dataset it receives
+  must return the result.
+- `join()` of a dataset with a branch of itself
+  (`ds.join(ds.transform(f, output="x").select(["x"]))`, `ds` built directly)
+  is a chain with two sources: `inference(...).on(source)` and `save()` refuse
+  it, as they did with `in_place=False`.
+- Code that already assigned the result, or passed `in_place=`, does not
+  change.
+
+### Documentation
+
+- An **Ecosystem** tab: one page each for `apairo_ros`, `apairo_transform`,
+  `apairo_preprocess` and `apairo_visu`, with their API and examples taken
+  from their repositories when the site is built (weekly, and at each push).
+- The `apairo_transform` examples are run by the docs build, on
+  `mini_semantic_kitti`, and their output is shown: one that fails, fails the
+  build.
+
+### Added
+
+- `run_preprocess(..., sync=...)`: a preprocessor runs on inputs that are on
+  different clocks. `sync` takes the arguments of `synchronize()`
+  (`reference`, required, `method`, `tolerance`) or the view it returned. The
+  output is written in the source sequence on the reference's clock, with its
+  own `timestamps.txt`, whatever frames the tolerance dropped. The parameters
+  and a fingerprint of each channel's clock are recorded in a new `sync` field
+  of `channels.yaml`, and `reuse=True` recomputes when one of them changed.
+  Refused, because they could not be recorded: an external clock, a lambda or a
+  local interpolator, and a view with further steps on it. The error for inputs
+  on different clocks now points at `sync=`.
+
 ### What the loaders keep open, and video random access
 
 - At most 32 HDF5 files and video decoders stay open per process, the least
@@ -235,6 +276,22 @@ files are deleted.
 ### From running apairo on eleven public datasets (2026-12-09)
 
 Each comes with a test built from the case that hit it.
+
+- The `csv` format reads a table with a text column beside its numeric ones (not
+  read; named in a warning, in `declare`'s scaffold and in
+  `CSVLoader.ignored_columns`) and a table whose rows end with a comma. A
+  headerless table with trailing commas no longer loses its first row to the
+  header.
+- A malformed `csv` line (non-numeric or empty cell, bad clock cell, bytes that
+  are not UTF-8) is reported with its file and line. Lines holding subnormal
+  values (uninitialised memory) are warned about on load and listed as warnings
+  by `status` and `check`, which still passes; the values are unchanged.
+- `apairo status` no longer gives the number of files of a directory as the
+  frame count of an unreadable table; it shows `-`.
+- `Format.sample_issues` is now also called for a stacked format, with the
+  channel's `array_file` or nothing. A new hook beside it,
+  `Format.sample_warnings`, reports what is odd but readable; `status --json`
+  and `check --json` give it under `warnings`.
 
 - `apairo check` no longer reports a `sources` / `timestamps_from` entry that
   names a channel declared through `--declare` or an alias, nor a `key: {file:

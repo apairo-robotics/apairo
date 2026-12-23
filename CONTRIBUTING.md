@@ -75,8 +75,8 @@ These are the properties every change must preserve:
 9. **Methods return, they do not modify.** A method returns a new dataset
    and leaves the one it is called on unchanged, so `ds = ds.op(...)`
    reads the way it runs, and a dataset already built never changes
-   behind your back. `transform()` is the last exception and is
-   migrating: its in-place default is deprecated and flips in 0.12.
+   behind your back. `transform(..., in_place=True)` is the one exception,
+   and only when asked for.
 
 Two known, deliberate deviations (do not "fix" them without discussion):
 `SynchronizedView` reads parent loaders directly and bypasses parent
@@ -117,6 +117,12 @@ make typecheck      # mypy — must stay at zero errors (CI gate)
 - Every behaviour fix ships with a regression test that fails without it.
 - Docstrings are Google style and are rendered by mkdocs — new public API
   must appear in `docs/api/reference.md`.
+- The docs build (`pip install -e ".[docs]"`, then `mkdocs build --strict`)
+  reads the satellite repositories for the Ecosystem pages: clone
+  `apairo_ros`, `apairo_transform`, `apairo_preprocess` and `apairo_visu`
+  beside this one, or set `APAIRO_SATELLITES` to the folder that holds them.
+  It runs the scripts of `apairo_transform/examples/`, each as
+  `<script> <root> --dataset semantic_kitti`.
 - Keep PRs single-purpose. Deleting dead code is a contribution.
 
 ## Versioning

@@ -171,7 +171,7 @@ def test_check_clean_root(raw_root, capsys):
     rc = _run(["check", str(raw_root), "--json"])
     data = json.loads(capsys.readouterr().out)
     assert rc == 0
-    assert data == {"ok": True, "issues": []}
+    assert data == {"ok": True, "issues": [], "warnings": []}
 
 
 def test_check_not_a_dataset(tmp_path):
@@ -184,7 +184,11 @@ def test_check_needs_no_init(raw_root, capsys):
     """A directory loading opens as it lies passes check before any `init`,
     and check writes nothing into it."""
     rc = _run(["check", str(raw_root), "--json"])
-    assert json.loads(capsys.readouterr().out) == {"ok": True, "issues": []}
+    assert json.loads(capsys.readouterr().out) == {
+        "ok": True,
+        "issues": [],
+        "warnings": [],
+    }
     assert rc == 0
     assert not any(config_exists(raw_root / s) for s in ("seq_a", "seq_b"))
 

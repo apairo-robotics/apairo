@@ -212,7 +212,9 @@ several inputs runs on an asynchronous dataset"): the runner zips inputs whose
 timestamps are identical and refuses inputs on different clocks by name. It
 compares the resolved timestamp arrays rather than following `timestamps_from`
 chains, so it also groups derived channels that each carry their own, equal,
-`timestamps.txt`. Tier 2 is still open.
+`timestamps.txt`. *Tier 2 is implemented* on the branch
+`feat/preprocess-sync-view` (2026-12-23), awaiting review; the answers to the
+questions below are at the end of this section.
 
 - **Cheap tier — same-clock grouping.** Channels sharing an identical clock
   (`timestamps_from` chains resolving to the same `timestamps.txt`) are
@@ -249,6 +251,32 @@ Open design questions, by priority:
 
 Placement: apairo core (`preprocess/runner.py`, possibly a flag on the async
 `_load`). The satellite preprocessors need zero changes — that is the point.
+
+*Tier 2, as implemented (2026-12-23).* `sync=` takes the arguments of
+`synchronize()`, or the view it (or `load_view`) returned:
+
+- **Provenance** is a `sync` field of the output's entry in `channels.yaml`: the
+  reference, every channel's method and tolerance written out in full, and the
+  same per-channel fingerprint as a persisted view. The parameters are part of
+  the recipe; the fingerprint, which differs from one sequence to the next, is
+  compared beside it. `reuse` needs both to match.
+- **A view is a way to write the parameters**, not another source of frames: the
+  runner matches again on the dataset it opens and refuses the view if the
+  result differs. What is recorded is thus what was computed.
+- **What cannot be recorded is refused**: an external clock, a lambda or a local
+  class, and any step on top of the view. An interpolator or a matching function
+  that can be imported is recorded with its parameters, in the form a saved
+  chain uses.
+- **Tolerance drops.** Rows are renumbered over the kept ticks, and the output
+  always has its own `timestamps.txt`. `timestamps_from` is written only when
+  the two clocks are equal, whatever the preprocessor declares. A sequence with
+  no tick left is refused before anything is written.
+- **SequencePreprocessor** works the same, and must return one row per kept
+  tick. An aggregate would have no clock.
+
+Left open: an external clock (its `timestamps.txt` would describe the output,
+but nothing could re-derive it), and `apairo check` reporting an output whose
+fingerprint no longer matches; today only `reuse` compares it.
 
 ## Camera intrinsics in the core calibration
 
@@ -494,7 +522,7 @@ Overlaps found when the rule was first applied:
   one.** `a = ds.transform(f); b = ds.transform(g)` gave `a is b`; a view saw
   steps added to its parent afterwards (`synchronize` excepted); re-running a
   notebook cell stacked a step twice. **Decided:** `in_place` unset warns
-  from 0.10, its default becomes `False` in 0.11 (see CHANGELOG). Open:
+  from 0.10, its default becomes `False` in 0.12 (see CHANGELOG). Open:
   whether `in_place=True` survives after that, since it is a second way.
 - **`AccumulateFrames` and `window(reduce=StackByPose())`** give the same
   cloud; the first keeps state and breaks under shuffling or several

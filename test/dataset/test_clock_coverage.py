@@ -148,5 +148,9 @@ def test_check_reads_the_layout_through_an_external_declaration(tmp_path, capsys
     except SystemExit as exc:
         code = exc.code
     assert code == 0
-    assert json.loads(capsys.readouterr().out) == {"ok": True, "issues": []}
+    assert json.loads(capsys.readouterr().out) == {
+        "ok": True,
+        "issues": [],
+        "warnings": [],
+    }
     assert len(RawDataset(tmp_path / "seq", declare=declaration)) == 3

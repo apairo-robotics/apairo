@@ -92,11 +92,40 @@ channels:
 | `latency` | no | How long before its timestamp each frame was captured, in seconds: a sensor's transport delay (`0.008416` for an IMU forwarded by a microcontroller). The channel's clock -- whatever its source -- is moved back by it before anything is aligned to it; a channel borrowing this clock, or a suffixed sub-channel sharing its directory, gets the corrected one. A finite number; YAML's `8e-3` string is read as one. |
 | `recipe` | no | Machine provenance written by `run_preprocess`: a hash of the preprocessor's declared configuration, which `reuse=True` compares. Never declared by hand. |
 | `frame_order` | no | Machine provenance written by `run_preprocess`: the version of the [frame order](bring-your-own-dataset.md#the-order-field) the output's rows follow (`2` now). An output without it, computed from a channel whose frames are read in another order since apairo 0.11, warns when it is loaded: recompute it, or, once you have checked its rows, write `frame_order: 2` in its entry. |
+| `sync` | no | Machine provenance written by `run_preprocess(..., sync=...)`: [the synchronization](#sync-the-synchronization-behind-an-output) the channel was computed through. Never declared by hand. |
 
 Beside `version` and `channels`, the `channels.yaml` of a profiled dataset may
 hold `removed`, the channels taken out with `apairo channel remove`: the profile
 still names them, and this keeps them out of the default channels. Registering
 such a channel, or `init`, brings it back.
+
+### `sync`: the synchronization behind an output
+
+```yaml
+channels:
+  trav_traj:
+    kind: preprocess
+    loader: npys
+    recipe: 9118cf6c3a675cc3       # covers reference, method and tolerance
+    sync:
+      reference: velodyne_0        # the output's timestamps.txt are its ticks
+      method:
+        velodyne_0: previous
+        gicp_poses:                # an interpolator or a matching function
+          __apairo__: object
+          path: apairo_transform.interp:Se3Interp
+          state: {}
+      tolerance: {velodyne_0: null, gicp_poses: 0.15}
+      sources:                     # the fingerprint reuse=True compares
+        velodyne_0: {frames: 5041, clock: 3fa2b0c94e17d8a1}
+        gicp_poses: {frames: 5040, clock: a714c07cac70c8c7}
+```
+
+Every channel that took part is listed, under its real (directory) name, whether
+or not it was an input. `timestamps_from` is set to the reference only when no
+frame was dropped; otherwise the output's clock is shorter than the reference's,
+and only its own `timestamps.txt` describes it. An apairo that does not know the
+field ignores it and loads the channel the same.
 
 ## `apairo.yaml` — the declaration (human-owned)
 
@@ -111,7 +140,7 @@ its own, **outside** the dot-directory:
   `run_preprocess` only touch `.apairo/`, so a registry rebuild cannot destroy
   a declaration. Version it in git next to your eval code.
 * It uses the same version-1 schema as `channels.yaml`, **minus machine
-  provenance**: `kind: preprocess`, `sources` and `recipe` are refused — with
+  provenance**: `kind: preprocess`, `sources`, `recipe` and `sync` are refused — with
   an error, not a warning.
 * It overlays the registry **per channel and per field**. Declaring a `key`
   for a channel does not repeat the `loader` the registry already knows; a

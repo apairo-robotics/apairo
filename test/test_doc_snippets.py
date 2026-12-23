@@ -72,6 +72,9 @@ SKIP: dict[str, dict[str, str]] = {
     "docs/datasets/format-plugins.md": {
         "--8<--": "includes examples/format_plugin, tested on its own",
     },
+    "docs/ecosystem/apairo_transform.md": {
+        "--8<--": "includes docs_hooks/bev.py, run by the docs build",
+    },
     "docs/quickstart.md": {
         "class Sample:": "the shape of Sample, not code to run",
     },
@@ -90,6 +93,9 @@ NEEDS: dict[str, dict[str, str]] = {
         "Se3Interp()},": "apairo_transform",
     },
     "docs/frames.md": {"TransformPoints(T)": "apairo_transform"},
+    "docs/preprocessing.md": {
+        "TraversabilityFromTrajectory(lidar_key": "apairo_preprocess",
+    },
     "docs/datasets/hdf5.md": {
         "frames[100]": "apairo_transform",
         "frames[200]": "apairo_transform",
@@ -599,6 +605,11 @@ t = 0.0
 """,
         "before": {
             "class GICPPoses": "shutil.rmtree('tartan/gicp_poses')",
+            "TraversabilityFromTrajectory(lidar_key": "_tartan('tartan')",
+            "ds.run_preprocess(prep, sync=view)": """
+_tartan("tartan"); raw_seq, seq = seq, "tartan"
+prep = _stage("near", ["velodyne_0", "image_left"])()
+""",
             # the preview comes before anything was written
             "preview = ds.transform(p": """
 shutil.rmtree("goose"); _copy("mini_goose", "goose")
@@ -612,6 +623,7 @@ shutil.copytree(seq / "lidar", seq / "ouster_points")
 _channel(seq_dir, "camera", [0.0], [mask], ext="png")
 """,
         },
+        "after": {"ds.run_preprocess(prep, sync=view)": "seq = raw_seq"},
     },
     "docs/quickstart.md": {
         "paths": {

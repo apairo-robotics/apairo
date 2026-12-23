@@ -171,6 +171,20 @@ def clock_fingerprint(timestamps: np.ndarray) -> str:
     return hashlib.sha256(data).hexdigest()[:16]
 
 
+def source_fingerprints(view: SynchronizedView) -> dict[str, dict]:
+    """Per channel of *view*, under its real name: its frame count and a hash of
+    its clock. A difference means the matching may not be the same any more."""
+    to_real = _real_names(view._parent)
+    loaders = view._parent.loaders
+    return {
+        to_real.get(key, key): {
+            "frames": len(loaders[key]),
+            "clock": clock_fingerprint(view._channel_ts[key]),
+        }
+        for key in view._index_map
+    }
+
+
 def _strategy_spec(strategy: Any) -> str:
     """How a channel was matched, as a string the registry can hold."""
     if isinstance(strategy, Interpolator):
@@ -235,13 +249,7 @@ def persist_view(view: SynchronizedView, name: str, *, overwrite: bool = False) 
             # channel as a mapping, under the real names.
             "tolerance": _renamed_tolerance(view._tolerance, to_real),
             "frames": len(view),
-            "sources": {
-                real[key]: {
-                    "frames": len(parent.loaders[key]),
-                    "clock": clock_fingerprint(view._channel_ts[key]),
-                }
-                for key in keys
-            },
+            "sources": source_fingerprints(view),
             "created": datetime.now(UTC).isoformat(timespec="seconds"),
         }
         # Atomically, like the other sidecars: the registry lists every view.

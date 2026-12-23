@@ -33,21 +33,22 @@ about a day, **M** a few days, **L** a week or more.
 | R6 | Manipulation example: the KUKA F/T and IMU logs, and `latency` | M | W44–W45 (26 Oct) | ✅ in 0.9.0 |
 | R7 | Persist a `synchronize()` result | M | W45 (2 Nov) | ✅ in 0.9.0 |
 | R8 | Release 0.9.0 | S | W46 (9 Nov) | ✅ released 2026-10-29 |
+| R9 | Multi-channel preprocess over a synchronisation (tier 2) | M | after 0.9.0 | on branch `feat/preprocess-sync-view`, awaiting the author's review |
 | U1 | `ds[-1]`, `print(ds)`, `sample[key]` | S | W43 (19 Oct) | ✅ in 0.9.0 |
 | U2 | Installation names the ecosystem | S | W43 (19 Oct) | ✅ in 0.9.0 |
 | U3 | KITTI Odometry through `SemanticKittiDataset` | S | after 0.9.0 | structure checked, real sequence owed |
 | U4 | "KITTI" names KITTI only; when to use which storage | M | W44–W45 | ✅ in 0.9.0 |
 | U5 | Satellites on PyPI, then `apairo[ros]` and the like | M | after 0.9.0 | ✅ on PyPI, now `apairo-transform` 0.3.1, `apairo-visu` 0.1.1, `apairo-ros` 0.1.1 and `apairo-preprocess` 0.3.0; extras in 0.10.0 |
-| D1 | One docs site for the ecosystem, built from the satellites | M | December | planned |
-| D2 | Executed examples for `apairo_transform` | S | December | planned |
-| D3 | A screen recording of `apairo studio` | S | December | planned |
+| D1 | One docs site for the ecosystem, built from the satellites | M | December | built on `docs/ecosystem-site`, not merged; satellite READMEs remain |
+| D2 | Executed examples for `apairo_transform` | S | December | built on `docs/ecosystem-site`, not merged |
+| D3 | A screen recording of `apairo studio` | S | December | built, not merged |
 | D4 | Studio live on a Hugging Face Space | M | after JOSS | planned |
 | D5 | Real-data results for `apairo_preprocess` | M | after JOSS | planned |
 | J | JOSS track (in `apairo_paper`) | — | W47–W49 | planned |
 | I1 | `transform()` without `in_place` is deprecated | S | 0.10 | ✅ released in 0.10.0 |
 | I2 | `AccumulateFrames` deprecated for `window` + `StackByPose` | S | `apairo_transform` 0.3 | ✅ released in `apairo_transform` 0.3.0 |
 | I3 | The satellites assign the result of `transform()` | S | before 0.10 | ✅ done (`apairo_rr`, archived, keeps its commit local) |
-| I4 | `transform()` returns a new dataset by default | S | 0.12 | planned |
+| I4 | `transform()` returns a new dataset by default | S | 0.12 | on branch `feat/i4-transform-returns-new`, not merged |
 | I5 | `cache()` keeps the recipe | M | 0.10 | ✅ released in 0.10.0 |
 | I6 | Steps declare what they read and write; `inference = False` | M | 0.10 | ✅ released in 0.10.0 |
 | I7 | `.inference(outputs=...)` | L | 0.10 | ✅ released in 0.10.0 |
@@ -233,6 +234,25 @@ REASSEMBLE needs the container plugin, so it moves to "After 0.9".*
 - **Depends on.** Whatever of R1–R7 has landed. An item not done by W46 moves
   to "After 0.9" rather than delaying the release.
 
+### R9. Multi-channel preprocess over a synchronisation (tier 2)
+
+- **Goal.** `run_preprocess(prep, root, sync={"reference": ..., "method": ...,
+  "tolerance": ...})` runs a preprocessor whose inputs are on different clocks.
+- **Why.** R2 refuses them, and the workaround (synchronise, call the
+  preprocessor by hand, write with `ChannelWriter`) loses the overwrite
+  protection and the provenance. Argoverse 2 hit it (friction F-39).
+- **Scope.** The arguments of `synchronize()`, or the view it returned. The
+  output is written in the source sequence on the reference's clock; the
+  parameters and a fingerprint of the channels are recorded, and `reuse`
+  compares them. **Out:** external clocks, matchers and interpolators that
+  cannot be imported, steps on top of the view: refused with a message.
+- **Done when.** Outputs equal a result computed by hand after a reload from
+  disk, with dropped frames and on a root of several sequences; changing a
+  parameter or a source clock makes `reuse` recompute.
+- **Placement.** Core (`preprocess/runner.py`, `preprocess/sync.py`).
+  **Depends on.** R2, R7. **Design.** `IDEAS.md`, "Multi-channel preprocess on
+  asynchronous datasets".
+
 ---
 
 ## What a new user hits first (from the tutorial)
@@ -386,6 +406,13 @@ D1–D3 follow 0.9.0; D4 and D5 follow the JOSS submission.
   repository, not copied.
 - **Placement.** Core docs and `docs.yml`; the satellite READMEs.
 - **Depends on.** U2, R8.
+- **Log.** 2026-12-23: built on `docs/ecosystem-site`, not merged. The pages,
+  the hook (`docs_hooks/ecosystem.py`) and `docs.yml` with the four checkouts
+  and a weekly build; `mkdocs build --strict` passed here against both the
+  satellites' `main` and their unmerged branches, not yet in CI. Remaining:
+  shorten the four READMEs to the install line and a link; move or drop
+  `apairo_visu/docs/` and `apairo_huggingface/docs/`; `apairo_ros` has no
+  `examples/`, so its page has none.
 
 ### D2. Executed examples for `apairo_transform`
 
@@ -402,6 +429,12 @@ D1–D3 follow 0.9.0; D4 and D5 follow the JOSS submission.
   cannot download.
 - **Done when.** A wrong example fails the docs build.
 - **Placement.** `apairo_transform/examples`, core docs.
+- **Log.** 2026-12-23: built on `docs/ecosystem-site`, not merged. The hook
+  runs the four scripts (no `markdown-exec`), which already took a dataset
+  root: `apairo_transform` is unchanged. The figure is drawn by
+  `docs_hooks/bev.py`. A script that raises fails the build; one that prints a
+  wrong result does not (on `apairo_transform`'s `main`, `labels.py` shows
+  every class as 0 on this fixture).
 - **Depends on.** D1.
 
 ### D3. A screen recording of `apairo studio`
@@ -418,6 +451,13 @@ D1–D3 follow 0.9.0; D4 and D5 follow the JOSS submission.
   committed.
 - **Placement.** Core docs (the Studio page from D1).
 - **Depends on.** D1.
+- **Log.** 2026-12-23: built, not merged. Light and dark MP4 (21 s, under
+  0.4 MB each, with posters) of the `mini_tartan` fixture (TartanDrive v2,
+  CC BY 4.0) on the `apairo_visu` page of `docs/ecosystem-site`; recorded by
+  `scripts/record_studio.py` on `apairo_visu`'s `fix/review-2026-12-23`,
+  whose fixes it needs (on `main` a click on a graph node does nothing).
+  Remaining: merge both branches; the script link on the page resolves once
+  `apairo_visu` is merged.
 
 ### D4. Studio live on a Hugging Face Space
 
@@ -614,8 +654,6 @@ which test it before the JOSS submission.
 Ordered by expected value. Each needs its own entry above before it is
 scheduled.
 
-- **Multi-channel preprocess, tier 2.** Run over a synchronised view, with the
-  sync parameters stored as provenance (depends on R7).
 - **Aggregating `synchronize`.** Return every event between two reference
   ticks, for example all F/T samples between two camera frames, with a
   reducer in `apairo_transform`.
@@ -940,3 +978,10 @@ The public API and the `.apairo` format are declared stable at 1.0
   as history, cutting short the windows after a gap; fixed on `feat/live`.
   Not checked, for want of local data: RELLIS images and lidar height, the
   FoMo ZED rate, `sim_amiad`.
+- **2026-12-23**: I4 is on branch `feat/i4-transform-returns-new`, not merged:
+  `in_place` defaults to `False` and the warning is gone. A branch of a cached
+  dataset now keeps the recipe behind the cache, which `in_place=False`
+  already lost. Whether `in_place=True` is deprecated stays open.
+- **2026-12-23**: R9 added, from "After 0.9": a preprocess over a
+  synchronisation (`run_preprocess(..., sync=...)`). It is on the branch
+  `feat/preprocess-sync-view`, unmerged, awaiting the author's review.
