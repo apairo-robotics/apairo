@@ -936,10 +936,10 @@ def _claim(targets: list[tuple[Path, Path, str]]) -> None:
                         key,
                         directory,
                     )
-                    marker.write_text(_owner())
+                    marker.write_text(_owner(), encoding="utf-8")
                     undo.append((_abandon, directory))
                 else:
-                    with open(marker, "x") as f:
+                    with open(marker, "x", encoding="utf-8") as f:
                         f.write(_owner())
                     undo.append((_release, directory))
     except BaseException:
@@ -997,7 +997,7 @@ def _run_is_alive(marker: Path) -> bool:
     if os.name == "nt":
         return False
     try:
-        host, pid = marker.read_text().split()[:2]
+        host, pid = marker.read_text(encoding="utf-8").split()[:2]
         if host != socket.gethostname() or int(pid) == os.getpid():
             return False
         os.kill(int(pid), 0)

@@ -105,8 +105,8 @@ def _plain(value: np.ndarray, where: str) -> Any:
     integer count of the dtype's unit."""
     if value.dtype.kind in "mM":
         return value.astype(np.int64).tolist()
-    wide = value.dtype.kind == "f" and value.dtype.itemsize > 8  # longdouble
-    if wide or value.dtype.kind not in "biufU":
+    # A long double ("g") has no JSON form, even where it is as wide as a double.
+    if value.dtype.char == "g" or value.dtype.kind not in "biufU":
         raise ChainDeclarationError(
             f"{where}: a numpy value of dtype {value.dtype} cannot be declared."
         )

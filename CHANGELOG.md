@@ -411,6 +411,9 @@ review of 2026-12-09; each has a test built from its reproduction:
   should call `apairo.core.keys.to_seconds`, or its stamps pair with the row
   before under `previous`.
 - The `zarr` format no longer takes a zarr 3 group for an array.
+- Declarations, registries, manifests and sidecars are read as UTF-8 on every
+  system. On Windows they were read in the local code page: an accent in a
+  channel name or an alias came back as other characters.
 - A channel whose declared `directory:` does not exist is now missing
   (KeyError when requested) instead of silently reading the folder that bears
   its name.

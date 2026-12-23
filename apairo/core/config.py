@@ -444,7 +444,7 @@ def _parse_yaml(path: Path):
     """The YAML of a sidecar file, or a :class:`ConfigError` naming the file and,
     when the parser knows it, the line."""
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return yaml.safe_load(f)
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
@@ -1393,7 +1393,7 @@ def register_static_transform(
     path = root_dir / CONFIG_DIR / CALIBRATION_FILE
     data: dict = {}
     if path.exists():
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     transforms = data.get("transforms") or {}
     transforms[f"{parent}_to_{child}"] = {
@@ -1443,7 +1443,7 @@ def register_intrinsics(
     path = root_dir / CONFIG_DIR / CALIBRATION_FILE
     data: dict = {}
     if path.exists():
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     entry: dict = {
         "K": np.asarray(K, dtype=float).tolist(),
@@ -1660,7 +1660,7 @@ def verify_declaration(
     if not path.is_file():
         return []
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
     except Exception as exc:
         return [f"{path.name}: cannot parse: {exc}"]
@@ -1737,7 +1737,7 @@ def verify_manifest(root_dir: str | Path) -> list[str]:
     if not path.exists():
         return []
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             manifest = yaml.safe_load(f) or {}
     except Exception as exc:
         return [f"Cannot parse dataset.yaml: {exc}"]
@@ -1791,7 +1791,7 @@ def verify_calibration(root_dir: str | Path) -> list[str]:
     if not path.exists():
         return []
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     except Exception as exc:
         return [f"Cannot parse calibration.yaml: {exc}"]

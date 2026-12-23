@@ -107,7 +107,7 @@ def _read_lst_frame_set(lst_path: Path) -> set[tuple[str, str]]:
     column is a relative path of the form ``<seq>/<modality_dir>/<stem>.ext``.
     """
     result: set[tuple[str, str]] = set()
-    with open(lst_path) as fh:
+    with open(lst_path, encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
             if not line:
@@ -411,7 +411,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             p = Path(profile_attr)
             profile_path = p if p.is_absolute() else _PROFILES_DIR / p
             if profile_path.exists():
-                with open(profile_path) as f:
+                with open(profile_path, encoding="utf-8") as f:
                     raw = yaml.safe_load(f)
                 cls.available_keys = frozenset(raw.get("modalities", {}).keys())
 
@@ -424,7 +424,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             if Path(self._profile).is_absolute()
             else _PROFILES_DIR / self._profile
         )
-        with open(profile_path) as f:
+        with open(profile_path, encoding="utf-8") as f:
             raw = yaml.safe_load(f)
 
         self._modalities: dict[str, ModalitySpec] = {
