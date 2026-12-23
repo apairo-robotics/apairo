@@ -3,19 +3,10 @@ stored channel on every view."""
 
 from __future__ import annotations
 
-import warnings
-
 import numpy as np
 import pytest
 
 from apairo.dataset.stream import StreamDataset
-
-
-@pytest.fixture(autouse=True)
-def _no_in_place_warning():
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", FutureWarning)
-        yield
 
 
 @pytest.fixture

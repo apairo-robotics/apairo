@@ -54,13 +54,13 @@ the implementation, visualize a few frames, then materialize the same object:
 ```python
 ds = Goose3DDataset("/data/goose", keys=["lidar", "labels"])  # p reads "labels"
 p = TraversabilityLabel()
-preview = ds.transform(p, in_place=False)   # lazy, nothing written
+preview = ds.transform(p)                   # lazy, nothing written
 preview[42].data["trav_label"]              # computed on access — inspect, plot
 ds.run_preprocess(p)                        # once satisfied, persist + register
 ```
 
-`in_place=False` keeps the lazy step off `ds`, so `run_preprocess` runs on
-the dataset as it was. It becomes the default in 0.12.
+`transform()` returns a new dataset, so the lazy step stays off `ds` and
+`run_preprocess` runs on the dataset as it was.
 
 On an instance, `run_preprocess` reopens the dataset as `ds` was opened -- the
 same `declare=`, `split=` or `sequences=` -- with the preprocessor's

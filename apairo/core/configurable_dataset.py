@@ -243,7 +243,7 @@ class ConfigurableDataset:
 
     To preview a :class:`~apairo.core.preprocessor.FramePreprocessor` without
     writing anything, run the same instance lazily first:
-    ``ds.transform(preprocessor)``.
+    ``preview = ds.transform(preprocessor)``.
     """
 
     @classmethod

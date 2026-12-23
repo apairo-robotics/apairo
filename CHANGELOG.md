@@ -193,6 +193,25 @@ files are deleted.
   directory. The default suits a format whose files are named by extension; a
   stacked format with no extension may override it.
 
+- **`transform()` returns a new dataset** and leaves the one it is called on
+  unchanged: `in_place` now defaults to `False`, and the `FutureWarning` is
+  gone. **A call whose result you ignore does nothing, silently.** In
+  `ds.transform(f)` followed by `ds[0]`, the sample comes back without `f`:
+  values are raw, and a channel named by `output=` (or by a preprocessor) is
+  absent. Write `ds = ds.transform(f)`, or pass `in_place=True` to keep
+  modifying `ds`.
+- What else relied on the old default: `a = ds.transform(f)` and
+  `b = ds.transform(g)` are now two independent datasets instead of `ds` with
+  both steps; a view or a concat built from `ds` no longer sees a step added
+  after it; a function of yours that registers steps on the dataset it receives
+  must return the result.
+- `join()` of a dataset with a branch of itself
+  (`ds.join(ds.transform(f, output="x").select(["x"]))`, `ds` built directly)
+  is a chain with two sources: `inference(...).on(source)` and `save()` refuse
+  it, as they did with `in_place=False`.
+- Code that already assigned the result, or passed `in_place=`, does not
+  change.
+
 ### From running apairo on eleven public datasets (2026-12-09)
 
 Each comes with a test built from the case that hit it.

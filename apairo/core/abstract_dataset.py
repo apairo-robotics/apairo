@@ -1,5 +1,4 @@
 import copy
-import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
@@ -90,15 +89,6 @@ class _PreprocessorStep:
         else:
             sample.data.update(as_output_dict(self.preprocessor, result))
         return sample
-
-
-_IN_PLACE_DEFAULT_CHANGES = (
-    "transform() modifies the dataset it is called on and returns it. In "
-    "apairo 0.12 it will return a new dataset and leave this one unchanged. "
-    "Assign the result (`ds = ds.transform(...)`) and pass in_place=False to "
-    "adopt the new behaviour now, or in_place=True to keep modifying the "
-    "dataset; either silences this warning."
-)
 
 
 class AbstractDataset(ABC):
@@ -207,14 +197,13 @@ class AbstractDataset(ABC):
         fn: Callable | None = None,
         output: str | None = None,
         keep: bool = True,
-        in_place: bool | None = None,
+        in_place: bool = False,
     ) -> "AbstractDataset":
         """Register a transform in the pipeline, applied at access time.
 
-        Use the returned dataset: ``ds = ds.transform(...)``. In 0.12
-        ``transform()`` will return a new dataset and leave the one it is
-        called on unchanged, like ``synchronize``, ``window``, ``filter``,
-        ``select`` and ``cache`` already do (see *Returned dataset* below).
+        Use the returned dataset: ``ds = ds.transform(...)``. The dataset it
+        is called on is left unchanged, as with ``synchronize``, ``window``,
+        ``filter``, ``select`` and ``cache`` (see *Returned dataset* below).
 
         Two forms:
 
@@ -254,7 +243,7 @@ class AbstractDataset(ABC):
         is how to preview a preprocess before materializing it::
 
             p = TravLabel()
-            preview = ds.transform(p, in_place=False)   # lazy, nothing written
+            preview = ds.transform(p)                   # lazy, nothing written
             preview[42].data["trav_label"]              # inspect, iterate on p
             ds.run_preprocess(p)                        # materialize once satisfied
 
@@ -268,26 +257,21 @@ class AbstractDataset(ABC):
 
         **Returned dataset** -- ``in_place``
 
-        - ``in_place=False`` returns an independent copy that shares loaders
-          and indices but owns its pipeline (the steps already registered are
-          inherited), and leaves ``self`` untouched. This becomes the default
-          in 0.12::
+        - By default (``in_place=False``) the result is an independent copy
+          that shares loaders and indices but owns its pipeline (the steps
+          already registered are inherited), and ``self`` is left untouched::
 
               base = Rellis3DDataset(root, keys=["lidar"])
-              v1 = base.transform(augment_v1, in_place=False)
-              v2 = base.transform(augment_v2, in_place=False)   # independent
+              v1 = base.transform(augment_v1)
+              v2 = base.transform(augment_v2)   # independent of v1
 
         - ``in_place=True`` registers the step on ``self`` and returns
-          ``self``.
-        - Left unset, it behaves as ``in_place=True`` and emits a
-          :class:`FutureWarning`, because the default changes in 0.12. Code
-          that assigns the result (``ds = ds.transform(...)``) gives the same
-          result either way; pass ``in_place`` to silence the warning.
+          ``self``. Views built from ``self`` earlier see the step too,
+          ``synchronize`` excepted.
 
         .. warning::
-            Until 0.12, ``v1 = ds.transform(a)`` and ``v2 = ds.transform(b)``
-            leave ``v1 is v2 is ds`` with *both* steps stacked. To build
-            independent variants, pass ``in_place=False``.
+            A call whose result is ignored, ``ds.transform(fn)`` alone on its
+            line, does nothing: ``ds`` is served as before.
         """
         step: Callable[[Sample], Sample]
         drop_key: str | list[str] | None = output
@@ -335,9 +319,6 @@ class AbstractDataset(ABC):
                 )
             step = _ChannelStep(key, fn, output)
 
-        if in_place is None:
-            warnings.warn(_IN_PLACE_DEFAULT_CHANGES, FutureWarning, stacklevel=2)
-            in_place = True
         target = self if in_place else self._branch()
 
         if not hasattr(target, "_pipeline"):

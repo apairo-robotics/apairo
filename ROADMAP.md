@@ -47,7 +47,7 @@ about a day, **M** a few days, **L** a week or more.
 | I1 | `transform()` without `in_place` is deprecated | S | 0.10 | ✅ released in 0.10.0 |
 | I2 | `AccumulateFrames` deprecated for `window` + `StackByPose` | S | `apairo_transform` 0.3 | ✅ released in `apairo_transform` 0.3.0 |
 | I3 | The satellites assign the result of `transform()` | S | before 0.10 | ✅ done (`apairo_rr`, archived, keeps its commit local) |
-| I4 | `transform()` returns a new dataset by default | S | 0.12 | planned |
+| I4 | `transform()` returns a new dataset by default | S | 0.12 | on branch `feat/i4-transform-returns-new`, not merged |
 | I5 | `cache()` keeps the recipe | M | 0.10 | ✅ released in 0.10.0 |
 | I6 | Steps declare what they read and write; `inference = False` | M | 0.10 | ✅ released in 0.10.0 |
 | I7 | `.inference(outputs=...)` | L | 0.10 | ✅ released in 0.10.0 |
@@ -940,3 +940,7 @@ The public API and the `.apairo` format are declared stable at 1.0
   as history, cutting short the windows after a gap; fixed on `feat/live`.
   Not checked, for want of local data: RELLIS images and lidar height, the
   FoMo ZED rate, `sim_amiad`.
+- **2026-12-23**: I4 is on branch `feat/i4-transform-returns-new`, not merged:
+  `in_place` defaults to `False` and the warning is gone. A branch of a cached
+  dataset now keeps the recipe behind the cache, which `in_place=False`
+  already lost. Whether `in_place=True` is deprecated stays open.
