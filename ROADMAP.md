@@ -40,7 +40,7 @@ about a day, **M** a few days, **L** a week or more.
 | U5 | Satellites on PyPI, then `apairo[ros]` and the like | M | after 0.9.0 | ✅ on PyPI, now `apairo-transform` 0.3.1, `apairo-visu` 0.1.1, `apairo-ros` 0.1.1 and `apairo-preprocess` 0.3.0; extras in 0.10.0 |
 | D1 | One docs site for the ecosystem, built from the satellites | M | December | built on `docs/ecosystem-site`, not merged; satellite READMEs remain |
 | D2 | Executed examples for `apairo_transform` | S | December | built on `docs/ecosystem-site`, not merged |
-| D3 | A screen recording of `apairo studio` | S | December | planned |
+| D3 | A screen recording of `apairo studio` | S | December | built, not merged |
 | D4 | Studio live on a Hugging Face Space | M | after JOSS | planned |
 | D5 | Real-data results for `apairo_preprocess` | M | after JOSS | planned |
 | J | JOSS track (in `apairo_paper`) | — | W47–W49 | planned |
@@ -431,6 +431,13 @@ D1–D3 follow 0.9.0; D4 and D5 follow the JOSS submission.
   committed.
 - **Placement.** Core docs (the Studio page from D1).
 - **Depends on.** D1.
+- **Log.** 2026-12-23: built, not merged. Light and dark MP4 (21 s, under
+  0.4 MB each, with posters) of the `mini_tartan` fixture (TartanDrive v2,
+  CC BY 4.0) on the `apairo_visu` page of `docs/ecosystem-site`; recorded by
+  `scripts/record_studio.py` on `apairo_visu`'s `fix/review-2026-12-23`,
+  whose fixes it needs (on `main` a click on a graph node does nothing).
+  Remaining: merge both branches; the script link on the page resolves once
+  `apairo_visu` is merged.
 
 ### D4. Studio live on a Hugging Face Space
 
