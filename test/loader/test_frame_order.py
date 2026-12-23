@@ -217,6 +217,18 @@ def test_an_output_derived_from_a_stale_one_is_reported_too(tmp_path):
         RawDataset(tmp_path, keys=["feat2"])
 
 
+def test_a_root_reports_old_outputs_once(tmp_path):
+    for s in ("s1", "s2"):
+        _written_by_0_11(tmp_path / s)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        RawDataset(tmp_path, keys=["feat"])
+    assert [str(w.message).split(" was")[0] for w in caught] == [
+        "Preprocessed channel 'feat' in 's1', 's2'"
+    ]
+    assert caught[0].filename == __file__
+
+
 def test_an_output_of_padded_frames_is_not_reported(tmp_path):
     _frames(tmp_path / "lidar", [f"{i:06d}" for i in range(12)])
     _frames(tmp_path / "lidar", [f"{i:06d}_intensity" for i in range(12)])

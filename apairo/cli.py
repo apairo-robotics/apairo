@@ -60,7 +60,7 @@ from apairo.core.config import (
 from apairo.core.formats import Facts, Format, find_format, get_format
 from apairo.core.keys import epoch_unit
 from apairo.core.naming import channel_frame_files
-from apairo.core.profiled_dataset import ProfiledDataset, _natural_key
+from apairo.core.profiled_dataset import ProfiledDataset
 from apairo.core.views import read_views, verify_views
 from apairo.dataset.async_layout.dataset import (
     NoNewChannels,
@@ -69,9 +69,9 @@ from apairo.dataset.async_layout.dataset import (
 )
 from apairo.dataset.raw import RawDataset
 from apairo.dataset.raw.dataset import (
-    _is_dataset_root,
-    _is_sequence_dir,
     bootstrap_channels,
+    directory_role,
+    sequence_dirs,
 )
 from apairo.dataset.registry import (
     dataset_names,
@@ -527,23 +527,12 @@ def _with_owner_latency(key: str, meta, cfg: dict):
 
 
 def _is_sequence(path: Path, declare: Path | None = None) -> bool:
-    """As ``RawDataset`` decides: initialised, or a bare channel layout; else,
-    unless *path* is a root, a declaration -- its own ``apairo.yaml`` or an
-    external *declare* -- makes it a sequence (a container recording has no
-    channel directory to detect)."""
-    if config_exists(path) or RawDataset._is_sequence_layout(path):
-        return True
-    if _is_dataset_root(path):
-        return False
-    return declaration_exists(path) or declare is not None
+    """As ``RawDataset`` decides: see :func:`directory_role`."""
+    return directory_role(path, declare, inherited_declaration(path)) == "sequence"
 
 
-def _sequence_dirs(root: Path) -> list[Path]:
-    return [
-        d
-        for d in sorted(root.iterdir(), key=_natural_key)
-        if d.is_dir() and not d.name.startswith(".") and _is_sequence_dir(d)
-    ]
+def _sequence_dirs(root: Path, declare: Path | None = None) -> list[Path]:
+    return sequence_dirs(root, declare)[0]
 
 
 def _fmt_channels(d: dict) -> str:
@@ -722,7 +711,7 @@ def _build_status(path: Path, declare: Path | None = None) -> dict | None:
             **_seq_info(path, declare),
         }
 
-    seq_dirs = _sequence_dirs(path)
+    seq_dirs = _sequence_dirs(path, declare)
     if not seq_dirs:
         return None
     per = {d.name: _seq_info(d, declare) for d in seq_dirs}
@@ -1005,7 +994,7 @@ def _external_declare_issues(path: Path, declare: str) -> list[str]:
         ]
     if _is_sequence(path, f):
         return verify_declaration(f, path)
-    seq_dirs = _sequence_dirs(path)
+    seq_dirs = _sequence_dirs(path, f)
     if not seq_dirs:
         return verify_declaration(f, path)
     return [f"{d.name}: {i}" for d in seq_dirs for i in verify_declaration(f, d)]
@@ -1027,7 +1016,7 @@ def _check_issues(path: Path, declare: Path | None = None) -> list[str] | None:
     # Generic roots can carry per-sequence calibration; profiled roots keep it at
     # the root (covered above) and expose no generic sequence dirs here.
     if status.get("kind") == "root":
-        for d in _sequence_dirs(path):
+        for d in _sequence_dirs(path, declare):
             issues += [f"{d.name}: {i}" for i in verify_calibration(d)]
     if status.get("kind") == "root":
         issues += _root_declaration_issues(path)

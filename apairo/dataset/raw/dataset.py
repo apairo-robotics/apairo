@@ -38,21 +38,24 @@ Usage::
 
 from __future__ import annotations
 
+import warnings
+from collections.abc import Iterator
 from pathlib import Path
-
-import yaml
 
 from apairo.core.config import (
     CHANNELS_FILE,
     CONFIG_DIR,
     ConfigError,
     config_exists,
+    config_lock,
     declaration_exists,
     declaration_path,
     inherited_declaration,
     read_config,
     read_declaration,
+    read_manifest,
     safe_config_name,
+    write_manifest,
 )
 from apairo.core.configurable_dataset import ConfigurableDataset
 from apairo.core.profiled_dataset import _natural_key
@@ -63,6 +66,7 @@ from apairo.dataset.async_layout.dataset import (
     _declared_key_channels,
     _detect_loader,
     _suffix_channel_entries,
+    one_warning_per_root,
 )
 from apairo.dataset.registry import resolve_declaration
 from apairo.utils.files import get_files
@@ -70,91 +74,219 @@ from apairo.utils.files import get_files
 _MANIFEST_FILE = "dataset.yaml"
 
 
-def _read_manifest(root: Path) -> dict:
-    """Read ``<root>/.apairo/dataset.yaml`` if present, else ``{}``."""
-    # One reader for the manifest: a file that is not YAML or not a mapping is
-    # a ConfigError naming it, not an AttributeError further on.
-    from apairo.core.config import read_manifest
-
-    return read_manifest(root)
-
-
-def _declared_files_in(d: Path, declare: str | Path | None) -> bool:
-    """Does the external declaration *declare* find, in *d*, the file one of
-    its channels reads (an ``array_file`` in the channel's directory)? A
-    container recording (one ``.h5`` per demonstration) has no channel
-    directory to detect: the declaration is what makes it a sequence."""
-    if declare is None:
-        return False
-    try:
-        channels = read_declaration(declare)
-    except (ValueError, OSError):
-        return False  # loading reports the declaration itself
-    for key, meta in channels.items():
-        pattern = meta.get("array_file")
-        if not isinstance(pattern, str):
+def _visible_dirs(path: Path) -> list[Path]:
+    """The sub-directories of *path* that can be a sequence or a channel, in
+    natural order: not hidden, and readable (a disk's ``lost+found`` is not)."""
+    dirs = []
+    for d in path.iterdir():
+        if d.name.startswith("."):
             continue
+        try:
+            if d.is_dir():
+                next(d.iterdir(), None)
+                dirs.append(d)
+        except OSError:
+            continue
+    return sorted(dirs, key=_natural_key)
+
+
+def _declarations(d: Path, *declares: str | Path | None) -> Iterator[tuple[str, dict]]:
+    """``(channel, entry)`` of every declaration that applies to *d*: its own
+    ``apairo.yaml``, then *declares*. A broken file is skipped: loading reports
+    it."""
+    own = declaration_path(d) if declaration_exists(d) else None
+    for decl in (own, *declares):
+        if decl is None:
+            continue
+        try:
+            yield from read_declaration(decl).items()
+        except (ValueError, OSError):
+            continue
+
+
+def _declares_dir_in(d: Path, *declares: str | Path | None) -> bool:
+    """Does a declaration read a channel directory under *d* (``lidar``, or
+    nested: ``lidar/data``)? ``directory: "."`` is a file at the top of *d*:
+    see :func:`_declares_file_in`."""
+    for key, meta in _declarations(d, *declares):
         directory = d / str(meta.get("directory", key))
-        if directory.is_dir() and any(directory.glob(pattern)):
+        if directory.resolve() != d.resolve() and directory.is_dir():
             return True
     return False
 
 
-def _declares_channels_in(d: Path, declare: str | Path | None) -> bool:
-    """Does the declaration of *d* (its ``apairo.yaml``, or *declare*) read a
-    channel directory under *d*? Then *d* is a sequence."""
-    for decl in (declaration_path(d) if declaration_exists(d) else None, declare):
-        if decl is None:
-            continue
-        try:
-            channels = read_declaration(decl)
-        except (ValueError, OSError):
-            continue  # loading reports the declaration itself
-        for key, meta in channels.items():
-            directory = d / str(meta.get("directory", key))
-            # "." is a file at the top (a table, a container): it says nothing
-            if directory.resolve() != d.resolve() and directory.is_dir():
-                return True
+def _declares_file_in(d: Path, *declares: str | Path | None) -> bool:
+    """Does a declaration find the file it reads (an ``array_file``) in *d*? A
+    container recording (one ``.h5`` per demonstration) has no channel directory
+    to detect: the declaration is what makes it a sequence."""
+    for key, meta in _declarations(d, *declares):
+        pattern = meta.get("array_file")
+        directory = d / str(meta.get("directory", key))
+        if (
+            isinstance(pattern, str)
+            and directory.is_dir()
+            and any(directory.glob(pattern))
+        ):
+            return True
     return False
 
 
-def _is_dataset_root(path: Path, declare: str | Path | None = None) -> bool:
-    """A root has a dataset manifest, or subdirectories that are sequences --
-    already initialised (``.apairo``), a bare channel layout to bootstrap, or
-    declared (an ``apairo.yaml`` or an external *declare*: a container recording,
-    whose channels only a declaration can name, has no channel directory to
-    detect)."""
-    if (path / CONFIG_DIR / _MANIFEST_FILE).exists():
+def _has_channel_dir(d: Path) -> bool:
+    return any(_detect_loader(c) is not None for c in _visible_dirs(d))
+
+
+def _bare_clock(d: Path, *declares: str | Path | None) -> bool:
+    """Do the files lying directly in *d* have a clock: a ``timestamps.txt``, or
+    a ``key`` / ``timestamps_from`` for one of them? A file a declaration names
+    counts: someone vouched for it."""
+    entries = _bare_channel_entries(d)
+    if not entries:
+        return False
+    if (d / "timestamps.txt").exists():
         return True
+    if config_exists(d):
+        entries = {**entries, **read_config(d).get("channels", {})}
     return any(
-        _is_sequence_dir(d, declare)
-        for d in path.iterdir()
-        if d.is_dir() and not d.name.startswith(".")
-    )
-
-
-def _is_sequence_dir(d: Path, declare: str | Path | None = None) -> bool:
-    """Is *d* a sequence of a root: initialised, declared, or a bare layout?"""
-    return (
-        config_exists(d)
-        or declaration_exists(d)
-        or RawDataset._is_sequence_layout(d)
-        or _declared_files_in(d, declare)
-    )
-
-
-def _is_firm_sequence(d: Path) -> bool:
-    """A sequence by its own marks: initialised, declared, or holding channel
-    directories -- not merely a folder of files, which may be a stray one."""
-    return (
-        config_exists(d)
-        or declaration_exists(d)
-        or any(
-            _detect_loader(c) is not None
-            for c in d.iterdir()
-            if c.is_dir() and not c.name.startswith(".")
+        (meta.get("key") or meta.get("timestamps_from"))
+        and (
+            key in entries
+            or (meta.get("directory") == "." and not meta.get("array_file"))
         )
+        for key, meta in (*entries.items(), *_declarations(d, *declares))
+    ) or _declares_file_in(d, *declares)
+
+
+def _is_sequence_dir(d: Path, *declares: str | Path | None) -> bool:
+    """Can *d*, a sub-directory of a root, be a sequence: initialised, declared,
+    or holding channels?"""
+    return (
+        config_exists(d)
+        or declaration_exists(d)
+        or _declares_dir_in(d, *declares)
+        or _declares_file_in(d, *declares)
+        or RawDataset._is_sequence_layout(d)
     )
+
+
+def directory_role(
+    path: Path,
+    declare: str | Path | None = None,
+    base: str | Path | None = None,
+    *,
+    registry: bool = True,
+) -> str | None:
+    """Is *path* a ``"sequence"``, a ``"root"`` of sequences, or neither
+    (``None``)? The one rule, for opening, ``init`` and the CLI alike.
+
+    A directory of directories can be read both ways: ``lidar/`` may be a channel
+    of *path* or, with ``camera/left/``, ``camera/`` may be a sequence of it. The
+    evidence is taken from the strongest to the weakest, the first that holds
+    decides:
+
+    1. *path* is initialised (``.apairo/channels.yaml``): a sequence;
+    2. a declaration (its ``apairo.yaml``, *declare*, or *base*, the one it
+       inherits) reads a directory under it, nested ones included: a sequence;
+    3. it has a manifest (``.apairo/dataset.yaml``): a root;
+    4. one of its channel directories has its own ``timestamps.txt``: a
+       sequence, whatever lies beside it (``camera/left/``, ``debug/dump/``);
+    5. a sub-directory is a sequence by itself -- initialised, declared, holding
+       channel directories, or files with a clock: a root, whatever lies beside
+       it (``calib/K.npy``);
+    6. a declaration reads a file lying in it: a sequence;
+    7. a declaration reads a file lying in a sub-directory: a root;
+    8. it has channel directories or data files, none with a clock: a sequence
+       (which loading then refuses, naming the channels);
+    9. it is declared at all: a sequence.
+
+    The declarations that apply to a sub-directory are its own, *declare*, and
+    the ``apairo.yaml`` of *path*. A directory that cannot be listed counts for
+    nothing. Which sub-directories of a root are its sequences:
+    :func:`sequence_dirs`.
+
+    *registry* ``False`` ignores 1: ``init`` rebuilding from scratch.
+    """
+    if registry and config_exists(path):
+        return "sequence"
+    if _declares_dir_in(path, declare, base):
+        return "sequence"
+    if (path / CONFIG_DIR / _MANIFEST_FILE).exists():
+        return "root"
+    subdirs = _visible_dirs(path)
+    if any((c / "timestamps.txt").exists() and _detect_loader(c) for c in subdirs):
+        return "sequence"
+    down = declaration_path(path) if declaration_exists(path) else None
+    if any(_is_firm_sequence(d, declare, down) for d in subdirs):
+        return "root"
+    if _declares_file_in(path, declare, base):
+        return "sequence"
+    if any(_declares_file_in(d, declare, down) for d in subdirs):
+        return "root"
+    if RawDataset._is_sequence_layout(path):
+        return "sequence"
+    if any(_is_sequence_dir(d, declare, down) for d in subdirs):
+        return "root"
+    if declaration_exists(path) or declare is not None:
+        return "sequence"
+    return None
+
+
+def _is_firm_sequence(d: Path, *declares: str | Path | None) -> bool:
+    """A sequence by its own marks (evidence 5 of :func:`directory_role`), not
+    merely a folder of files, which may be a stray one."""
+    return (
+        config_exists(d)
+        or declaration_exists(d)
+        or _declares_dir_in(d, *declares)
+        or _has_channel_dir(d)
+        or _bare_clock(d, *declares)
+    )
+
+
+def sequence_dirs(
+    root: Path, declare: str | Path | None = None
+) -> tuple[list[Path], list[Path]]:
+    """The sequences among the sub-directories of *root* (see
+    :func:`directory_role`), in natural order, and the folders left out: beside
+    a real sequence, a folder of bare files with no clock (``calib/K.npy``) is
+    not one -- it would fail the whole root."""
+    base = declaration_path(root) if declaration_exists(root) else None
+    found = [d for d in _visible_dirs(root) if _is_sequence_dir(d, declare, base)]
+    firm = [
+        d
+        for d in found
+        if _is_firm_sequence(d, declare, base) or _declares_file_in(d, declare, base)
+    ]
+    if not firm:
+        return found, []
+    return firm, [d for d in found if d not in firm]
+
+
+def _names(dirs: list[Path]) -> str:
+    shown = ", ".join(f"'{d.name}'" for d in dirs[:3])
+    return f"{shown} and {len(dirs) - 3} more" if len(dirs) > 3 else shown
+
+
+def _warn_unread_groups(path: Path, *declares: str | Path | None) -> None:
+    """*path* is read as a sequence: name its sub-directories that hold channels
+    no declaration reads (``camera/left``), which detection does not enter."""
+    read = {
+        str(meta.get("directory", key)).split("/")[0]
+        for key, meta in _declarations(path, *declares)
+    }
+    groups = [
+        c
+        for c in _visible_dirs(path)
+        if c.name not in read and _detect_loader(c) is None and _has_channel_dir(c)
+    ]
+    if groups:
+        warnings.warn(
+            f"'{path.name}' is read as one sequence; the channels inside "
+            f"{_names(groups)} are not loaded. Declare them in apairo.yaml (e.g. "
+            f"directory: {groups[0].name}/<channel>). If these are the sequences "
+            f"of a root instead, remove its .apairo/channels.yaml and list them "
+            f"under `sequences` in .apairo/dataset.yaml.",
+            stacklevel=3,
+        )
 
 
 def bootstrap_channels(sequence_dir: Path, *declares: str | Path | None) -> dict:
@@ -217,42 +349,25 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         self._declare = declare
         self._declare_base = declare_base
 
-        # A sequence loads directly; a bare channel layout (no .apairo) is
-        # bootstrapped on the spot, so raw data needs no manual init(). A
-        # declaration (in-tree or declare=) also marks a sequence, but only
-        # after root detection, so a root carrying a stray apairo.yaml at its
-        # top still loads as a root.
-        # A root whose manifest or sub-directories already are sequences stays a
-        # root even if a stray folder of files sits beside them (calib/K.npy).
-        if (
-            config_exists(path)
-            or _declares_channels_in(path, declare)
-            or (
-                self._is_sequence_layout(path)
-                and not self._holds_sequences(path, declare)
-            )
-        ):
-            is_sequence = True
-        elif _is_dataset_root(path, declare):
-            is_sequence = False
-        elif declaration_exists(path) or declare is not None:
-            is_sequence = True
-        else:
+        # A directory with no .apairo is bootstrapped on the spot, so raw data
+        # needs no manual init().
+        inherited = declare_base or inherited_declaration(path)
+        role = directory_role(path, declare, inherited)
+        if role is None:
             raise FileNotFoundError(
                 f"'{path}' is neither a sequence (no recognizable channel "
                 f"sub-directories) nor a dataset root (no sequence sub-directories)."
             )
 
-        if is_sequence:
+        if role == "sequence":
             self._is_root = False
             self._sequence_dir = path
             self._name = path.name
             # A sequence opened standalone inherits its root's apairo.yaml --
             # same contract whether entered from the root or directly.
-            if declare_base is None:
-                declare_base = inherited_declaration(path)
-                self._declare_base = declare_base
+            declare_base = self._declare_base = inherited
             if not config_exists(path):
+                _warn_unread_groups(path, declare, inherited)
                 self._load_or_create_config(path)
             super().__init__(
                 path, keys=keys, declare=declare, declare_base=declare_base
@@ -296,51 +411,45 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         """
         path = Path(directory)
         declare = resolve_declaration(declare)  # a file, or a shipped name
+        role = directory_role(
+            path, declare, inherited_declaration(path), registry=not overwrite
+        )
         if declare is None:
             # The effective declaration drives the scan: a root's own
             # apairo.yaml for its sequences, the parent's for a sequence
             # initialised standalone.
-            if cls._is_sequence_layout(path):
+            if role == "sequence":
                 declare = inherited_declaration(path)
             else:
                 declare = declaration_path(path) if declaration_exists(path) else None
 
-        if cls._is_sequence_layout(path) or (
-            declare is not None and not _is_dataset_root(path, declare)
-        ):
-            # A declared directory that is not a root is a sequence too: a
-            # container recording has no channel directory to detect.
+        if role == "sequence":
+            if not config_exists(path):
+                _warn_unread_groups(path, declare)
             AsyncLayoutDataset.init(
                 path, overwrite=overwrite, merge=merge, declare=declare
             )
             return path / CONFIG_DIR / CHANNELS_FILE
 
-        seq_dirs: list[Path] = []
-        for d in sorted(path.iterdir()):
-            if not d.is_dir() or d.name.startswith("."):
-                continue
-            if (
-                cls._is_sequence_layout(d)
-                or declaration_exists(d)
-                or _declared_files_in(d, declare)
-            ):
-                try:
-                    AsyncLayoutDataset.init(
-                        d, overwrite=overwrite, merge=merge, declare=declare
-                    )
-                except (FileExistsError, ValueError):
-                    # Already initialised (no overwrite/merge), or merge found
-                    # nothing new -- either way the sequence is ready. Idempotent.
-                    pass
-                seq_dirs.append(d)
-            elif config_exists(d):
-                seq_dirs.append(d)
-
+        seq_dirs, _ = sequence_dirs(path, declare)
         if not seq_dirs:
             raise FileNotFoundError(
                 f"'{path}' has no channels and no sequence sub-directories to "
                 f"initialise. Point init at a sequence or a dataset root."
             )
+        for d in seq_dirs:
+            try:
+                AsyncLayoutDataset.init(
+                    d, overwrite=overwrite, merge=merge, declare=declare
+                )
+            except (FileExistsError, ValueError):
+                # Already initialised (no overwrite/merge), or merge found
+                # nothing new -- either way the sequence is ready. Idempotent.
+                pass
+        if overwrite:
+            # A registry left by an earlier reading of this root as a sequence
+            # would keep it one.
+            (path / CONFIG_DIR / CHANNELS_FILE).unlink(missing_ok=True)
         return cls._write_manifest(path, name=name)
 
     @staticmethod
@@ -348,28 +457,8 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         """True when *path*'s own sub-directories include a recognizable channel,
         or when *path* has no sub-directory and holds data files itself -- a
         channel directory (or a folder of tables) opened as a dataset of its own."""
-        return any(
-            _detect_loader(d) is not None
-            for d in path.iterdir()
-            if d.is_dir() and not d.name.startswith(".")
-        ) or bool(_bare_channel_entries(path))
-
-    @staticmethod
-    def _holds_sequences(path: Path, declare: str | Path | None = None) -> bool:
-        """True when *path* is a root rather than a sequence with a stray folder:
-        it has a manifest, or a sub-directory that is a sequence by its own
-        marks (initialised, declared, or holding channel directories) -- unless
-        its declaration (``apairo.yaml`` or *declare*) reads a directory right
-        under it, which makes it a sequence whose channels are nested
-        (``camera/left``)."""
-        if (path / CONFIG_DIR / _MANIFEST_FILE).exists():
-            return True
-        if _declares_channels_in(path, declare):
-            return False
-        return any(
-            _is_firm_sequence(d)
-            for d in path.iterdir()
-            if d.is_dir() and not d.name.startswith(".")
+        return any(_detect_loader(d) is not None for d in _visible_dirs(path)) or bool(
+            _bare_channel_entries(path)
         )
 
     @classmethod
@@ -379,17 +468,8 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         Without *name*, the manifest's existing name is kept, else the
         directory's own name (``.`` resolved)."""
         root = Path(root)
-        if name is None:
-            try:
-                name = _read_manifest(root).get("name") or None
-            except ConfigError:
-                name = None  # an unreadable manifest is rewritten below
         sequences = sorted(
-            (
-                d.name
-                for d in root.iterdir()
-                if d.is_dir() and not d.name.startswith(".") and config_exists(d)
-            ),
+            (d.name for d in _visible_dirs(root) if config_exists(d)),
             key=lambda n: _natural_key(Path(n)),
         )
         channels: dict = {}
@@ -397,18 +477,21 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
             for key, meta in read_config(root / seq).get("channels", {}).items():
                 channels.setdefault(key, {"kind": meta.get("kind", "raw")})
 
-        manifest = {
-            "version": 1,
-            "name": name or root.resolve().name,
-            "sequences": sequences,
-            "channels": channels,
-        }
-        apairo_dir = root / CONFIG_DIR
-        apairo_dir.mkdir(exist_ok=True)
-        path = apairo_dir / _MANIFEST_FILE
-        with open(path, "w") as f:
-            yaml.dump(manifest, f, default_flow_style=False, sort_keys=True)
-        return path
+        with config_lock(root):
+            try:
+                existing = read_manifest(root)
+            except ConfigError:
+                existing = {}  # an unreadable manifest is rewritten
+            return write_manifest(
+                root,
+                {
+                    **existing,  # the class, and fields apairo does not know
+                    "version": 1,
+                    "name": name or existing.get("name") or root.resolve().name,
+                    "sequences": sequences,
+                    "channels": channels,
+                },
+            )
 
     # ------------------------------------------------------------------ root
 
@@ -418,20 +501,12 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
         keys: list[str] | None,
         declare: str | Path | None = None,
     ) -> None:
-        manifest = _read_manifest(root)
+        manifest = read_manifest(root)
         self._name = manifest.get("name", root.name)
 
-        subdirs = [
-            d for d in root.iterdir() if d.is_dir() and not d.name.startswith(".")
-        ]
-        firm = any(_is_firm_sequence(d) for d in subdirs)
-
-        def is_seq(d: Path) -> bool:
-            # Beside firm sequences, a folder of bare files (calib/K.npy) is not
-            # one: it has no clock and would fail the whole root.
-            if firm and not _is_firm_sequence(d):
-                return bool(_declared_files_in(d, declare))
-            return _is_sequence_dir(d, declare)
+        # The root's own apairo.yaml propagates to every sequence, below the
+        # sequence's own file; an explicit declare= keeps the top slot.
+        base = declaration_path(root) if declaration_exists(root) else None
 
         # Sequence order: manifest order if given, else sorted discovery.
         if manifest.get("sequences"):
@@ -454,36 +529,38 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
                         f"listed but is not a directory of {root}. Remove it from "
                         f"'sequences' or restore the directory."
                     )
+            # Listed: a sequence even when nothing but the list says so.
             seq_dirs = [
-                root / safe_config_name(s, label="dataset.yaml sequence")
-                for s in listed
-                if is_seq(root / safe_config_name(s, label="dataset.yaml sequence"))
+                d for s in listed if _is_sequence_dir(d := root / s, declare, base)
             ]
         else:
-            seq_dirs = sorted(
-                (
-                    d
-                    for d in root.iterdir()
-                    if d.is_dir() and not d.name.startswith(".") and is_seq(d)
-                ),
-                key=lambda d: _natural_key(Path(d.name)),
-            )
+            seq_dirs, left_out = sequence_dirs(root, declare)
+            if left_out:
+                warnings.warn(
+                    f"{_names(left_out)} in '{root.name}' not read as a sequence: "
+                    f"no channel directory, and no clock (timestamps.txt, or a "
+                    f"declared `key`) for the files. If it is one, declare its "
+                    f"clock in an apairo.yaml; else `apairo init` lists the "
+                    f"sequences and silences this.",
+                    stacklevel=3,
+                )
         if not seq_dirs:
             raise FileNotFoundError(f"No sequences found under '{root}'.")
 
-        # The root's own apairo.yaml propagates to every sequence, below the
-        # sequence's own file; an explicit declare= keeps the top slot.
-        base = declaration_path(root) if declaration_exists(root) else None
-
         # type(self) so a profiled subclass (e.g. TartanKittiDataset) builds
         # sequences of its own kind, keeping its channel profile.
+        def open_sequence(d: Path) -> RawDataset:
+            if directory_role(d, declare, base) == "root":
+                raise ValueError(
+                    f"'{d.name}' holds channels, none with a clock, beside "
+                    f"directories that hold channels of their own: it reads as a "
+                    f"root, not as a sequence of '{root}'."
+                )
+            return type(self)(d, keys=keys, declare=declare, declare_base=base)
+
         try:
-            super()._init_root(
-                root,
-                seq_dirs,
-                lambda d: type(self)(d, keys=keys, declare=declare, declare_base=base),
-                build_index=True,
-            )
+            with one_warning_per_root(len(seq_dirs)):
+                super()._init_root(root, seq_dirs, open_sequence, build_index=True)
         except (ValueError, KeyError) as exc:
             if keys is not None:  # a mistyped key is not a detection failure
                 raise

@@ -1699,7 +1699,7 @@ def verify_manifest(root_dir: str | Path) -> list[str]:
                 f"as a number)"
             )
         else:
-            from apairo.dataset.raw.dataset import _is_sequence_dir
+            from apairo.dataset.raw.dataset import sequence_dirs
 
             base = Path(root_dir)
             for name in listed:
@@ -1711,11 +1711,8 @@ def verify_manifest(root_dir: str | Path) -> list[str]:
             issues += [
                 f"dataset.yaml: sequence '{d.name}' is on disk but not listed in "
                 f"'sequences', so not loaded (run `apairo init` to add it)"
-                for d in sorted(base.iterdir())
-                if d.is_dir()
-                and not d.name.startswith(".")
-                and d.name not in listed
-                and _is_sequence_dir(d)
+                for d in sequence_dirs(base)[0]
+                if d.name not in listed
             ]
     return issues
 
