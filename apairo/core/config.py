@@ -85,6 +85,7 @@ _CHANNEL_FIELDS: frozenset[str] = frozenset(
         "order",
         "latency",
         "recipe",
+        "frame_order",
     }
 )
 # What a channel field read by a format is for, in the message given when the
@@ -97,7 +98,7 @@ _CHANNEL_KINDS: frozenset[str] = frozenset({"raw", "preprocess"})
 # Machine provenance a declaration may not claim: these fields are written by
 # run_preprocess into .apairo/channels.yaml and record what apairo *did*, not
 # how to read the tree.
-_DECLARATION_REFUSED: frozenset[str] = frozenset({"sources", "recipe"})
+_DECLARATION_REFUSED: frozenset[str] = frozenset({"sources", "recipe", "frame_order"})
 # `source` is provenance: the stream the transform was read from (apairo_ros
 # records the TF topic).
 _TRANSFORM_FIELDS: frozenset[str] = frozenset(
@@ -707,6 +708,7 @@ def register_channel(
     sources: list[str] | None = None,
     frame: str | None = None,
     recipe: str | None = None,
+    frame_order: int | None = None,
 ) -> None:
     """Register a preprocessed channel in ``root_dir/.apairo/channels.yaml``.
 
@@ -729,6 +731,10 @@ def register_channel(
         recipe: Content hash of the producing preprocessor's declared config, so
             a later ``run_preprocess(..., reuse=True)`` can tell an identical
             recipe (skip) from a changed one (regenerate). Provenance only.
+        frame_order: Version of the frame-order rule its rows follow
+            (:data:`apairo.core.naming.FRAME_ORDER`), written by
+            ``run_preprocess``. Without it, loading warns when the source's
+            order has changed since.
     """
     root_dir = Path(root_dir)
     # Read existing config to preserve all other channels (raw + preprocessed).
@@ -747,6 +753,8 @@ def register_channel(
         entry["frame"] = frame
     if recipe is not None:
         entry["recipe"] = recipe
+    if frame_order is not None:
+        entry["frame_order"] = frame_order
 
     config["channels"][key] = entry
     write_config(root_dir, config)

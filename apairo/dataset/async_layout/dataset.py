@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import re
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,7 +26,7 @@ from apairo.core.config import (
     register_raw_channel as _register_raw_channel,
 )
 from apairo.core.formats import Format, detect_format, find_format, formats, get_format
-from apairo.core.naming import channel_frame_files
+from apairo.core.naming import channel_frame_files, order_changed, variant_suffixes
 from apairo.core.sample import Sample
 from apairo.dataset.registry import resolve_declaration
 from apairo.loader import load_profile, load_timestamps, loads_timestamps
@@ -190,6 +192,66 @@ class _ChannelDeclaration:
 
 
 _UNDECLARED = _ChannelDeclaration()
+
+
+# Set while a root opens its sequences: what each would warn about goes there, as
+# ``(kind, channel, sequence)``, and the root warns once.
+_notices: list[tuple[str, str, str]] | None = None
+
+
+@contextlib.contextmanager
+def one_warning_per_root(total: int):
+    """Gather what the *total* sequences opened inside would warn about, one
+    warning each, and say it once for the root on the way out."""
+    global _notices
+    outer, _notices = _notices, []
+    try:
+        yield
+        found = _notices
+    finally:
+        _notices = outer
+    by_channel: dict[str, dict[str, list[str]]] = {}
+    for kind, channel, sequence in found:
+        by_channel.setdefault(kind, {}).setdefault(channel, []).append(sequence)
+    if "clockless" in by_channel:
+        everywhere, partly = [], []
+        for channel, seqs in by_channel["clockless"].items():
+            if len(seqs) == total:
+                everywhere.append(f"'{channel}'")
+            else:
+                shown = ", ".join(seqs[:3]) + (", ..." if len(seqs) > 3 else "")
+                partly.append(f"'{channel}' in {len(seqs)} of {total} ({shown})")
+        said = []
+        if everywhere:
+            said.append(
+                f"{', '.join(everywhere)} in every sequence that was opened: not loaded."
+            )
+        if partly:
+            said.append(
+                f"{'; '.join(partly)}: not loaded there, and since a root "
+                f"synchronizes on the channels every sequence has, "
+                f"synchronize() leaves it out of ALL the sequences."
+            )
+        warnings.warn(
+            f"Channels without a clock (no timestamps.txt, `key` or "
+            f"`timestamps_from`): {' '.join(said)} To load one, declare its clock "
+            f"in apairo.yaml; to silence this, pass keys=[...].",
+            stacklevel=5,
+        )
+    for channel, seqs in by_channel.get("order", {}).items():
+        _warn_old_order(channel, seqs, stacklevel=6)
+
+
+def _warn_old_order(channel: str, sequences: list[str], *, stacklevel: int) -> None:
+    shown = ", ".join(f"'{s}'" for s in sequences[:3])
+    more = f" and {len(sequences) - 3} more" if len(sequences) > 3 else ""
+    warnings.warn(
+        f"Preprocessed channel '{channel}' in {shown}{more} was written by an "
+        f"apairo that read the frames of its source in another order (names with "
+        f"unpadded numbers): its rows are most likely paired with the wrong "
+        f"frames. Recompute it: ds.run_preprocess(<preprocessor>, overwrite=True).",
+        stacklevel=stacklevel,
+    )
 
 
 class NoNewChannels(ValueError):
@@ -398,7 +460,8 @@ class AsyncLayoutDataset(AbstractDataset):
             # is the union over its sequences) may name channels this sequence
             # does not hold -- skip them here instead of failing the sequence.
             # An explicitly requested channel still errors below.
-            keys = [k for k in keys if k in self._files]
+            misread = self._misread_suffixes(declared_names)
+            keys = [k for k in keys if k in self._files and k not in misread]
             keys = self._drop_clockless_detected(keys, declared_names, directory)
         missing = set(keys) - set(self._files)
         if missing:
@@ -429,7 +492,9 @@ class AsyncLayoutDataset(AbstractDataset):
                 or (Path(self._files[k]) / "timestamps.txt").exists()
             )
             (kept if clocked else dropped).append(k)
-        if dropped and kept:  # nothing left to load: the usual error says why
+        if dropped and kept and _notices is not None:
+            _notices.extend(("clockless", k, directory.name) for k in dropped)
+        elif dropped and kept:  # nothing left to load: the usual error says why
             names = ", ".join(f"'{k}'" for k in dropped)
             warnings.warn(
                 f"Channel(s) {names} in '{directory.name}' have no clock "
@@ -439,6 +504,40 @@ class AsyncLayoutDataset(AbstractDataset):
                 stacklevel=3,
             )
         return kept if kept else keys
+
+    def _base_of(self, key: str) -> str | None:
+        """The channel that owns the directory suffixed sub-channel *key* reads."""
+        for other, d in self._declared.items():
+            if (
+                not d.shares_a_directory
+                and other in self._profile
+                and self._files.get(other) == self._files.get(key)
+            ):
+                return other
+        return None
+
+    def _misread_suffixes(self, declared: set[str]) -> set[str]:
+        """Suffixed sub-channels a scan registered before a ``key``/``order`` regex
+        said the ``_`` is part of the frame name (``cam_137`` out of
+        ``<sec>_<ms>`` stems): they hold frames of the base channel."""
+        named = {self._public(n) for n in declared}
+        by_base: dict[str, dict[str, str]] = {}
+        for key, d in self._declared.items():
+            if d.suffix and key not in named and key in self._files:
+                base = self._base_of(key)
+                spec = base and (
+                    self._declaration(base).order or self._declaration(base).key
+                )
+                if base and isinstance(spec, dict) and spec.get("name"):
+                    by_base.setdefault(base, {})[key] = d.suffix
+        misread: set[str] = set()
+        for base, suffixes in by_base.items():
+            d = self._declaration(base)
+            regex = re.compile((d.order or d.key or {})["name"])
+            files = get_format(self._profile[base]).data_files(Path(self._files[base]))
+            real = set(variant_suffixes(files, regex, suffixes.values()))
+            misread |= {k for k, s in suffixes.items() if s not in real}
+        return misread
 
     # ------------------------------------------------------------------ alias
 
@@ -700,29 +799,78 @@ class AsyncLayoutDataset(AbstractDataset):
 
     def _open_loader(self, key: str) -> AbstractLoader:
         fmt = get_format(self._profile[key])
+        return fmt.open(
+            Path(self._files[key]), self._channel_meta(key), self._frame_files(key)
+        )
+
+    def _frame_files(self, key: str) -> list[str] | None:
+        """The frame files of channel *key*, in order; ``None`` when its format
+        lists them itself."""
+        fmt = get_format(self._profile[key])
         directory = self._files[key]
         meta = self._channel_meta(key)
         order_provider = getattr(self, "_order_providers", {}).get(key)
         if order_provider is not None:  # subclass callable: directory -> filenames
-            files: list[str] | None = list(order_provider(directory))
-        else:
-            # An `order` / `key` regex or a suffix picks the files; otherwise
-            # the format lists its own.
-            # The files a suffixed sub-channel of this directory reads are
-            # its own, not frames of the base channel.
-            variants = [
+            return list(order_provider(directory))
+        # An `order` / `key` regex or a suffix picks the files; otherwise the
+        # format lists its own. The files a suffixed sub-channel of this
+        # directory reads are its own, not frames of the base channel.
+        base = self._base_of(key) if self._declaration(key).suffix else None
+        return channel_frame_files(
+            fmt,
+            directory,
+            meta,
+            label=f"Channel '{key}'",
+            suffixes=[
                 d.suffix
                 for k, d in getattr(self, "_declared", {}).items()
                 if d.suffix and k != key and self._files.get(k) == directory
-            ]
-            files = channel_frame_files(
-                fmt,
-                directory,
-                meta,
-                label=f"Channel '{key}'",
-                variant_suffixes=variants,
-            )
-        return fmt.open(Path(directory), meta, files)
+            ],
+            base=self._channel_meta(base) if base else None,
+        )
+
+    def _source_channels(self, key: str, seen: frozenset = frozenset()) -> set[str]:
+        """The raw channels preprocessed channel *key* was computed from, through
+        any preprocessed one in between. A preprocessor that declares neither
+        ``sources`` nor ``timestamps_from`` records none: any raw channel may
+        then be the source."""
+        meta = self._declaration(key).meta
+        if meta.get("kind", "raw") != "preprocess":
+            return {key}
+        recorded = [meta.get("timestamps_from"), *(meta.get("sources") or ())]
+        sources = {self._public(s) for s in recorded if s} or {
+            k
+            for k, d in self._declared.items()
+            if d.meta.get("kind", "raw") == "raw" and not d.shares_a_directory
+        }
+        found: set[str] = set()
+        for source in sources - seen:
+            if source in self._files and source in self._profile:
+                found |= self._source_channels(source, seen | {key})
+        return found
+
+    def _in_old_order(self, key: str) -> bool:
+        """Was preprocessed channel *key* written by apairo <= 0.11 from a source
+        whose frames are read in another order now? Its row ``i`` is then the
+        output of another frame than the source's row ``i``. Recognised by the
+        absence of the ``frame_order`` field, the names on disk, and as many rows
+        as the source has frames."""
+        meta = self._declaration(key).meta
+        if meta.get("kind", "raw") != "preprocess" or meta.get("frame_order"):
+            return False
+        for source in self._source_channels(key):
+            if source in getattr(self, "_order_providers", {}):
+                continue  # the caller's own order
+            try:
+                files = self._frame_files(source)
+            except (OSError, ValueError):
+                continue  # loading that channel reports it
+            if files and len(files) == len(self.loaders[key]):
+                fmt = get_format(self._profile[source])
+                source_meta = self._channel_meta(source)
+                if order_changed(fmt, self._files[source], source_meta, files):
+                    return True
+        return False
 
     def _init_loaders(self) -> None:
         self.loaders: dict[str, AbstractLoader] = {
@@ -730,6 +878,13 @@ class AsyncLayoutDataset(AbstractDataset):
         }
         self.timestamps: dict[str, np.ndarray] = self._collect_timestamps()
         self._check_clock_coverage()
+        for key in self._keys:
+            if self._in_old_order(key):
+                name = Path(self._files[key]).parent.name
+                if _notices is not None:
+                    _notices.append(("order", key, name))
+                else:
+                    _warn_old_order(key, [name], stacklevel=6)
         self.end_of_time: float = get_end_of_time(self.timestamps) + 1.0
 
     def _as_key_array(self, key: str, values, loader=None) -> np.ndarray:

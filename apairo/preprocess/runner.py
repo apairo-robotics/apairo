@@ -13,6 +13,7 @@ import numpy as np
 
 from apairo.core.config import remove_channel
 from apairo.core.formats import Format, find_format, formats, get_format
+from apairo.core.naming import FRAME_ORDER
 from apairo.core.preprocessor import (
     FramePreprocessor,
     SequencePreprocessor,
@@ -499,6 +500,13 @@ def run(
         # A stacked array, row i being frame i, could not hold them.
         stacked_ok=not frame_split,
     )
+    # An input that is itself in the frame order of an older apairo passes it on:
+    # this output is not in the current one either.
+    opened = dataset.sequences if getattr(dataset, "_is_root", False) else [dataset]
+    in_old_order = getattr(type(opened[0]), "_in_old_order", None)
+    stale_input = in_old_order is not None and any(
+        in_old_order(seq, key) for seq in opened for key in seq.keys
+    )
     dataset = _group_same_clock(dataset, preprocessor)
     n = len(dataset)
 
@@ -563,9 +571,23 @@ def run(
     # reuse: an output already on disk under an identical recipe is a no-op; a
     # changed recipe regenerates (the old output is stale). Without reuse, any
     # existing output still raises unless overwrite is set.
-    if reuse and all(
-        holds_data(d) and (registered(key, r) or {}).get("recipe") == recipe
-        for d, r, key in targets
+    def in_older_order(key: str) -> bool:
+        if in_old_order is None:
+            return False
+        try:
+            stored = dataset_cls(root_dir, keys=[key], **dataset_kwargs)
+        except (OSError, ValueError, KeyError):
+            return False
+        sequences = stored.sequences if getattr(stored, "_is_root", False) else [stored]
+        return any(in_old_order(seq, key) for seq in sequences)
+
+    if (
+        reuse
+        and all(
+            holds_data(d) and (registered(key, r) or {}).get("recipe") == recipe
+            for d, r, key in targets
+        )
+        and not any(in_older_order(key) for key in preprocessor.outputs)
     ):
         logger.info(
             "%-20s  %s  up to date (recipe match) -- skipped",
@@ -634,6 +656,9 @@ def run(
     # so on a root the channel must be declared in *each* sequence's channels.yaml
     # -- a single root-level registration would be unloadable. A single sequence
     # (root_dir is the sequence dir) registers once, unchanged.
+    # Only the asynchronous family reads its frames by the versioned rule.
+    versioned = in_old_order is not None and not stale_input
+    marks = {"frame_order": FRAME_ORDER} if versioned else {}
     for seq_dir in dict.fromkeys(registry for _, registry, _ in targets):
         for key in keys:
             dataset_cls.register_channel(
@@ -643,6 +668,7 @@ def run(
                 timestamps_from=preprocessor.timestamps_from,
                 sources=preprocessor.sources,
                 recipe=recipe,
+                **marks,
             )
     # Registered: the output is complete.
     for directory, _, _ in targets:

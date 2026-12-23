@@ -33,6 +33,7 @@ from apairo.core.config import (
 )
 from apairo.core.configurable_dataset import ConfigurableDataset
 from apairo.core.formats import Format, get_format
+from apairo.core.naming import natural_key as _natural_key
 from apairo.core.sample import Sample
 from apairo.core.synchronous_dataset import SynchronousDataset
 from apairo.loader import DERIVED_LOADERS
@@ -114,22 +115,6 @@ def _read_lst_frame_set(lst_path: Path) -> set[tuple[str, str]]:
             stem = Path(parts[-1]).stem
             result.add((seq_id, stem))
     return result
-
-
-_NATSORT_RE = re.compile(r"(\d+)")
-
-
-def _natural_key(path: Path) -> list:
-    """Natural sort key: within each path component, compare digit runs
-    numerically so frames sort ``0, 1, 2, 10`` rather than lexicographic
-    ``0, 1, 10, 2``. A frame's *position* in this order is used as its row index
-    into stacked per-sequence files and sidecar clocks, so a plain lexicographic
-    sort silently misaligns them when filenames are not zero-padded. Identical to
-    a plain sort for zero-padded names."""
-    return [
-        tuple(int(c) if c.isdigit() else c for c in _NATSORT_RE.split(part))
-        for part in path.parts
-    ]
 
 
 @dataclass
