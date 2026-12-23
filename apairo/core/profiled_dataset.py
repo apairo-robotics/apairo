@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 import numpy as np
 
 from apairo.core._ops import records
+from apairo.core.channel_files import incomplete_message, is_incomplete
 from apairo.core.config import (
     CHANNELS_FILE,
     CONFIG_DIR,
@@ -1318,6 +1319,11 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                 f"Derived key '{key}': no '{fmt.name}' data found under "
                 f"'{self._root}'. Run run_preprocess(...) to generate it."
             )
+        for directory in dict.fromkeys(f.parent for f in files):
+            if is_incomplete(directory):
+                raise ValueError(
+                    f"Derived key '{key}': {incomplete_message(directory)}"
+                )
         return files
 
     def _discover_native(self, key: str, apply_frame_filter: bool = True) -> list[Path]:
