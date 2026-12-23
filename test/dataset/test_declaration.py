@@ -462,3 +462,13 @@ def test_declared_directory_that_is_missing_does_not_read_the_homonym(tmp_path):
     (tmp_path / "apairo.yaml").write_text(decl.format("lidar_deskwed"))
     with pytest.raises(KeyError):
         RawDataset(tmp_path, keys=["lidar"])
+
+
+@pytest.mark.parametrize(
+    "text", ["version: 1\nchannel:\n  lidar: {latency: 0.5}\n", "lidar: {latency: 1}\n"]
+)
+def test_a_declaration_missing_its_channels_level_is_refused(tmp_path, text):
+    """Review 2026-12-23, CFG-06: it was read as declaring nothing."""
+    (tmp_path / "apairo.yaml").write_text(text)
+    with pytest.raises(ValueError, match="no 'channels' mapping"):
+        read_declaration(tmp_path / "apairo.yaml")

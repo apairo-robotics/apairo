@@ -67,7 +67,10 @@ def _inside(root_dir: Path, name: str, *, label: str) -> Path:
 # loads on an older one. See docs/datasets/apairo-schema.md.
 SCHEMA_VERSION = 1
 
-_CHANNELS_TOP_FIELDS: frozenset[str] = frozenset({"version", "channels"})
+_DECLARATION_TOP_FIELDS: frozenset[str] = frozenset({"version", "channels"})
+# `removed`: channels taken out with `channel remove`, which a profiled dataset
+# would otherwise load again by default since its profile names them.
+_CHANNELS_TOP_FIELDS: frozenset[str] = _DECLARATION_TOP_FIELDS | {"removed"}
 _CHANNEL_FIELDS: frozenset[str] = frozenset(
     {
         "kind",
@@ -591,10 +594,13 @@ def read_declaration(path: str | Path) -> dict[str, dict]:
     it fails loud):
 
     * ``kind: preprocess`` is refused -- provenance belongs to ``.apairo``;
-    * ``sources`` / ``recipe`` are refused for the same reason.
+    * ``sources`` / ``recipe`` / ``frame_order`` are refused for the same
+      reason.
 
-    A declaration with no ``channels`` key declares nothing (``{}``); it still
-    marks its directory as a sequence.
+    A declaration with no ``channels`` key and nothing unknown beside it (a bare
+    ``version: 1``) declares nothing (``{}``); it still marks its directory as a
+    sequence. With another key (``channel:``, or a channel written at the top
+    level) it is refused: the author meant to declare something.
 
     Unknown fields follow the schema's tolerant policy (ignored at load;
     surfaced by :func:`verify_declaration` / ``apairo status``).
@@ -602,11 +608,14 @@ def read_declaration(path: str | Path) -> dict[str, dict]:
     path = Path(path)
     with open(path) as f:
         data = yaml.safe_load(f)
-    if (
-        isinstance(data, dict)
-        and data.get("channels") is None
-        and "channels" not in data
-    ):
+    if isinstance(data, dict) and "channels" not in data:
+        stray = [str(k) for k in data if k not in _DECLARATION_TOP_FIELDS]
+        if stray:
+            raise ValueError(
+                f"Declaration '{path}' has no 'channels' mapping, but {_quoted(stray)} "
+                f"at its top level, which would be ignored: channels are declared "
+                f"under 'channels:'."
+            )
         data = {**data, "channels": {}}  # `version: 1` alone: a declaration of nothing
     if not isinstance(data, dict) or not isinstance(data.get("channels"), dict):
         raise ValueError(
@@ -1605,7 +1614,7 @@ def verify_declaration(
         issues.append(
             f"{path.name}: unknown version {version!r} (expected {SCHEMA_VERSION})"
         )
-    issues += _unknown(data, _CHANNELS_TOP_FIELDS, path.name)
+    issues += _unknown(data, _DECLARATION_TOP_FIELDS, path.name)
 
     channels = data.get("channels")
     if not isinstance(channels, dict):
