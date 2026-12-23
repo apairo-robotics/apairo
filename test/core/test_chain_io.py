@@ -533,7 +533,7 @@ def test_a_named_tuple_reloads_as_itself(tmp_path):
         np.array([b"a"]),
         np.zeros(2, [("a", "f4")]),
         np.zeros(1, [("a", "f4")])[0],
-        {1, "a"},
+        pytest.param({1, "a"}, id="set"),
         {(1, 2)},
         {np.int64(1)},
     ],

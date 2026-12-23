@@ -14,6 +14,7 @@ and stable. Do not confuse it with a [dataset *profile*](yaml-profiles.md)
   calibration.yaml   # static extrinsics -- optional
   views.yaml         # persisted synchronizations -- optional
   views/<name>.npz   #   and their index arrays
+  export.yaml        # what `export()` wrote -- only in the root of an export
 ```
 
 Only `channels.yaml` is required for a directory to be a loadable apairo

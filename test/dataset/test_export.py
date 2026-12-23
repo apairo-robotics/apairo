@@ -689,3 +689,79 @@ def test_export_keeps_the_latency_of_the_directory_s_owner(tmp_path):
     _write_channels(seq, {"lidar": {"loader": "npys", "latency": 0.1}, "int": sub})
     RawDataset(tmp_path / "src", keys=["int"]).export(tmp_path / "out")
     assert _clocks(tmp_path / "out") == _clocks(tmp_path / "src", ["int"])
+
+
+# ── overwrite=True replaces an export, nothing else ──────────────────────────
+
+
+def _snapshot(directory):
+    return {
+        p.relative_to(directory).as_posix(): p.read_bytes()
+        for p in directory.rglob("*")
+        if p.is_file()
+    }
+
+
+def test_overwrite_refuses_a_directory_no_export_wrote(root, tmp_path):
+    dest = tmp_path / "thesis"
+    (dest / "chapters").mkdir(parents=True)
+    (dest / "chapters" / "one.tex").write_text("years of work")
+    before = _snapshot(dest)
+    with pytest.raises(FileExistsError, match="not written by export"):
+        RawDataset(root, keys=["lidar"]).export(dest, overwrite=True)
+    assert _snapshot(dest) == before
+
+
+def test_overwrite_refuses_another_dataset(root, tmp_path):
+    # It has a .apairo, as an export does, but it is someone's recording.
+    other = _copytree(root, tmp_path / "other")
+    RawDataset.init(other, merge=True)
+    before = _snapshot(other)
+    with pytest.raises(FileExistsError, match="not written by export"):
+        RawDataset(root, keys=["lidar"]).export(other, overwrite=True)
+    assert _snapshot(other) == before
+
+
+def test_overwrite_refuses_an_export_holding_something_else(root, tmp_path):
+    dest = tmp_path / "out"
+    RawDataset(root, keys=["lidar"]).export(dest)
+    (dest / "notes.md").write_text("mine")
+    with pytest.raises(FileExistsError, match="notes.md"):
+        RawDataset(root, keys=["lidar"]).export(dest, overwrite=True)
+    assert (dest / "notes.md").read_text() == "mine"
+    (dest / "notes.md").unlink()
+    RawDataset(root, keys=["lidar"]).export(dest, overwrite=True)
+
+
+def test_overwrite_replaces_an_interrupted_export(root, tmp_path, monkeypatch):
+    from apairo.dataset import export as module
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    dest = tmp_path / "out"
+    with monkeypatch.context() as m:
+        m.setattr(module, "_export_sequence", stop)
+        with pytest.raises(KeyboardInterrupt):
+            RawDataset(root, keys=["lidar"]).export(dest)
+    RawDataset(root, keys=["lidar"]).export(dest, overwrite=True)
+    assert read_manifest(dest)["sequences"] == ["seq_a", "seq_b"]
+
+
+def _copytree(src, dest):
+    import shutil
+
+    shutil.copytree(src, dest)
+    return dest
+
+
+def test_overwrite_refuses_an_export_with_a_channel_added_since(root, tmp_path):
+    # Hours of run_preprocess on the exported copy are not the export's to delete.
+    dest = tmp_path / "out"
+    RawDataset(root, keys=["lidar"]).export(dest)
+    added = dest / "seq_b" / "embedding"
+    added.mkdir()
+    np.save(added / "000000.npy", np.zeros(3))
+    with pytest.raises(FileExistsError, match="seq_b/embedding"):
+        RawDataset(root, keys=["lidar"]).export(dest, overwrite=True)
+    assert (added / "000000.npy").exists()
