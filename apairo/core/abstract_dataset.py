@@ -430,13 +430,14 @@ class AbstractDataset(ABC):
 
         v1 covers the asynchronous ``RawDataset`` family, whole sequences x
         whole channels: a pure file copy plus regenerated sidecars. A re-clocked
-        (``synchronize``), cached, windowed or frame-filtered view is rejected --
-        rewriting samples through the writers is a separate regime.
+        (``synchronize``), cached, windowed, transformed or frame-filtered view is
+        rejected -- rewriting samples through the writers is a separate regime.
 
         Args:
             dest: Destination root directory. Created if absent; must be empty
                 unless *overwrite* is set.
-            overwrite: Replace a non-empty *dest*.
+            overwrite: Replace a non-empty *dest*, deleted once nothing can
+                refuse the export any more.
             link: Hardlink data files when *dest* is on the source filesystem
                 (near-free), falling back to a copy otherwise. Hardlinks share
                 inodes -- safe for apairo's write-once frames.
