@@ -159,12 +159,70 @@ holds a single channel, so the runner looks at the inputs' clocks:
 - **Inputs on different clocks are refused**, by name and with each channel's
   frame count, before anything is written. Pairing a 10 Hz lidar with a 50 Hz
   pose is a synchronisation, with a method and a tolerance to choose; the
-  runner does not guess one. Running a preprocess over a `synchronize()` view is
-  not supported yet. Until it is, write the channel yourself from the view with
-  [`ChannelWriter`](#channelwriter-channels-produced-outside-apairo).
+  runner does not guess one. [Give it with `sync=`](#inputs-on-different-clocks).
 
 "Identical" means the same timestamps, not merely the same number of frames: two
 channels of equal length on shifted clocks are refused too.
+
+### Inputs on different clocks
+
+`sync=` takes the arguments of [`synchronize()`](synchronization.md), and the
+preprocessor receives one sample per tick of the reference channel:
+
+```python
+from apairo_preprocess import TraversabilityFromTrajectory
+from apairo_transform.interp import Se3Interp
+
+RawDataset.run_preprocess(
+    TraversabilityFromTrajectory(lidar_key="velodyne_0", poses_key="gicp_poses"),
+    root,
+    sync={
+        "reference": "velodyne_0",
+        "method": {"gicp_poses": Se3Interp()},   # velodyne_0 -> "previous"
+        "tolerance": {"gicp_poses": 0.15},
+    },
+)
+```
+
+The output is written in the source sequence, on the reference's clock:
+
+- **A tick without a match is dropped**, as in `synchronize()`. The output then
+  has fewer frames than the reference. Its files are numbered from 0 without a
+  hole, and its own `timestamps.txt` gives each one the time of its tick: pair
+  it with the reference by time (`synchronize(reference="velodyne_0")`), not by
+  row.
+- **On a root**, each sequence is synchronized on its own clock. A sequence
+  where no tick is kept stops the run before anything is written.
+- **The reference need not be an input**, and a preprocessor with a single input
+  can use `sync=` too: `Convert("imu", to="npy", output_key="imu_at_lidar")`
+  with the lidar as reference writes the IMU rows matched to each scan.
+- A `SequencePreprocessor` must return one row per frame it received.
+
+The reference, and each channel's method and tolerance, are recorded with the
+output under [`sync`](datasets/apairo-schema.md#sync-the-synchronization-behind-an-output),
+with a fingerprint of each channel (frame count and clock). `reuse=True`
+recomputes the output when any of them changed. Like the recipe, it does not see
+an edit to the *code* of the preprocessor, of an interpolator or of a matching
+function, nor new values in a channel whose clock is the same: use
+`overwrite=True`.
+
+The view itself is accepted as well, as long as it is exactly what
+`synchronize()` or `load_view()` returned on the same data:
+
+```python
+ds = RawDataset(seq, keys=["velodyne_0", "image_left"])
+view = ds.synchronize(reference="velodyne_0", method="nearest", tolerance=0.05)
+ds.run_preprocess(prep, sync=view)
+```
+
+What could not be recorded, and so not be reproduced, is refused:
+
+| Refused | Instead |
+| --- | --- |
+| a view with a step on top (`filter`, `transform`, `select`, `cache`, `window`...) | pass the view alone; do the rest in the preprocessor |
+| an external clock (an array), or no `reference` | name a reference channel |
+| a lambda, or a function or interpolator defined inside a function or in the script being run | define it in a module |
+| a view reloaded with `load_view()` that used a matching function | pass the parameters, with the function |
 
 ---
 
@@ -264,6 +322,8 @@ channels:
     loader: npys
     sources: [labels]
 ```
+
+The entry also holds the preprocessor's `recipe` and, for a run with `sync=`, the synchronization it went through.
 
 This file is read automatically on the next dataset load -- no code change needed to use the new key. The `.apairo/` directory can be deleted entirely to reset a dataset to its raw state without touching any data.
 

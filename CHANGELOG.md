@@ -221,6 +221,19 @@ files are deleted.
   `mini_semantic_kitti`, and their output is shown: one that fails, fails the
   build.
 
+### Added
+
+- `run_preprocess(..., sync=...)`: a preprocessor runs on inputs that are on
+  different clocks. `sync` takes the arguments of `synchronize()`
+  (`reference`, required, `method`, `tolerance`) or the view it returned. The
+  output is written in the source sequence on the reference's clock, with its
+  own `timestamps.txt`, whatever frames the tolerance dropped. The parameters
+  and a fingerprint of each channel's clock are recorded in a new `sync` field
+  of `channels.yaml`, and `reuse=True` recomputes when one of them changed.
+  Refused, because they could not be recorded: an external clock, a lambda or a
+  local interpolator, and a view with further steps on it. The error for inputs
+  on different clocks now points at `sync=`.
+
 ### From running apairo on eleven public datasets (2026-12-09)
 
 Each comes with a test built from the case that hit it.

@@ -94,6 +94,7 @@ _CHANNEL_FIELDS: frozenset[str] = frozenset(
         "latency",
         "recipe",
         "frame_order",
+        "sync",
     }
 )
 # What a channel field read by a format is for, in the message given when the
@@ -106,7 +107,9 @@ _CHANNEL_KINDS: frozenset[str] = frozenset({"raw", "preprocess"})
 # Machine provenance a declaration may not claim: these fields are written by
 # run_preprocess into .apairo/channels.yaml and record what apairo *did*, not
 # how to read the tree.
-_DECLARATION_REFUSED: frozenset[str] = frozenset({"sources", "recipe", "frame_order"})
+_DECLARATION_REFUSED: frozenset[str] = frozenset(
+    {"sources", "recipe", "frame_order", "sync"}
+)
 # `source` is provenance: the stream the transform was read from (apairo_ros
 # records the TF topic).
 _TRANSFORM_FIELDS: frozenset[str] = frozenset(
@@ -408,7 +411,7 @@ _TEXT_FIELDS = (
     "timestamps_from",
     "kind",
 )
-_MAPPING_FIELDS = ("key", "order")
+_MAPPING_FIELDS = ("key", "order", "sync")
 
 
 def _field_type_issues(key: str, meta: dict) -> list[str]:
@@ -629,8 +632,8 @@ def read_declaration(path: str | Path) -> dict[str, dict]:
     it fails loud):
 
     * ``kind: preprocess`` is refused -- provenance belongs to ``.apairo``;
-    * ``sources`` / ``recipe`` / ``frame_order`` are refused for the same
-      reason.
+    * ``sources`` / ``recipe`` / ``frame_order`` / ``sync`` are refused for the
+      same reason.
 
     A declaration with no ``channels`` key and nothing unknown beside it (a bare
     ``version: 1``) declares nothing (``{}``); it still marks its directory as a
@@ -748,6 +751,7 @@ def register_channel(
     frame: str | None = None,
     recipe: str | None = None,
     frame_order: int | None = None,
+    sync: dict | None = None,
 ) -> None:
     """Register a preprocessed channel in ``root_dir/.apairo/channels.yaml``.
 
@@ -774,6 +778,9 @@ def register_channel(
             (:data:`apairo.core.naming.FRAME_ORDER`), written by
             ``run_preprocess``. Without it, loading warns when the source's
             order has changed since.
+        sync: The synchronization the channel was computed through
+            (``run_preprocess(..., sync=...)``): reference, method, tolerance,
+            and a fingerprint of each channel. Provenance only.
     """
     root_dir = Path(root_dir)
     # Read existing config to preserve all other channels (raw + preprocessed).
@@ -797,6 +804,8 @@ def register_channel(
         entry["recipe"] = recipe
     if frame_order is not None:
         entry["frame_order"] = frame_order
+    if sync is not None:
+        entry["sync"] = sync
 
     config["channels"][key] = entry
     write_config(root_dir, config)
@@ -1100,10 +1109,18 @@ def remove_channel(
     return entry
 
 
+def _synchronized_channels(meta: dict) -> dict:
+    """The channels a channel's ``sync`` provenance names, ``{}`` without one."""
+    sync = meta.get("sync")
+    sources = sync.get("sources") if isinstance(sync, dict) else None
+    return sources if isinstance(sources, dict) else {}
+
+
 def channel_dependents(channels: dict, channel: str) -> list[str]:
     """Channels that reference *channel* -- borrowing its clock
-    (``timestamps_from``), naming it as a derivation ``source``, or storing
-    its suffixed files in its directory.
+    (``timestamps_from``), naming it as a derivation ``source``, computed
+    through a synchronization it took part in (``sync``), or storing its
+    suffixed files in its directory.
 
     Removing *channel* leaves these dangling (``verify_config`` would flag them),
     so callers can warn first. Takes the ``channels`` mapping (not a path) so a
@@ -1125,6 +1142,7 @@ def channel_dependents(channels: dict, channel: str) -> list[str]:
         if (
             meta.get("timestamps_from") == channel
             or channel in (meta.get("sources") or [])
+            or channel in _synchronized_channels(meta)
             or shares
         ):
             out.append(name)
@@ -1634,7 +1652,7 @@ def verify_declaration(
 
     The declaration is **optional**: an absent file is not an issue (returns
     ``[]``).  Validates ``version``, the ownership rules (``kind: preprocess``,
-    ``sources``/``recipe`` refused), loaders, ``key``/``order`` specs, and warns
+    ``sources``/``recipe``/``sync`` refused), loaders, ``key``/``order`` specs, and warns
     on unknown fields.  When *root_dir* is given, channel directories are also
     checked on disk.
     """
