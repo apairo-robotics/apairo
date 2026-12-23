@@ -128,6 +128,7 @@ frame, recognized by its extension, opened as `loader(directory)` or
 | `validate(key, meta, storage_dir)` | no issues | the format has fields of its own |
 | `write_frame(path, frame)` | read-only | a per-frame format writes: store one frame at `path` |
 | `write_channel(directory, name, array)` | read-only | a stacked format writes: store the whole channel, row `i` being frame `i` |
+| `owned_names(directory, key)` | the files of your extensions; `None` (cannot tell) for a stacked format without one | the channel directory is itself your store: name what is yours in it, so that recomputing the channel deletes nothing else |
 | `can_write(array)` | `True` when the format writes | only some arrays come back unchanged, such as `float32` clouds or `uint8` images |
 
 `files` is the list of frame filenames the core resolved from an `order` or
@@ -160,6 +161,11 @@ class JsonlFormat(Format):
     def clock(self, loader, spec, label):
         return np.array([r[spec["member"]] for r in loader.records], dtype=float)
 ```
+
+`clock()` returns seconds. If the data holds integer nanoseconds, convert them with
+`apairo.core.keys.to_seconds(ns, 1e-9)`, as the built-in formats do. `ns * 1e-9`
+can differ in its last digit, and two stamps of the same instant would no longer
+pair.
 
 ```yaml
 channels:

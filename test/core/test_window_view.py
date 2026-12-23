@@ -167,7 +167,9 @@ def test_window_then_filter_chains():
 def test_downstream_transform_applies():
     ds = FakeDataset(3, ["a"] * 3)
     view = ds.window(size=2, stride=1, reduce=members_reducer)
-    view = view.transform(lambda s: Sample(data={"count": len(s.data["members"])}))
+    view = view.transform(
+        lambda s: Sample(data={"count": len(s.data["members"])}), in_place=False
+    )
     assert [s.data["count"] for s in view] == [1, 2, 2]
 
 
@@ -194,3 +196,81 @@ def test_out_of_range_access():
     view = ds.window(size=2, stride=1, reduce=members_reducer)
     with pytest.raises(IndexError):
         view[len(view)]
+
+
+def test_window_does_not_cross_concat_seam():
+    """Concatenated recordings sharing a sequence id (or none) are not one
+    sequence: a window stops at the seam, also after repeat() (Review 2026-12-09)."""
+    from apairo.dataset.concat import ConcatDataset
+
+    FakeDataset._keys = ["idx"]
+    a = FakeDataset(3, seq_ids=["run"] * 3)
+    b = FakeDataset(3, seq_ids=["run"] * 3)
+    view = ConcatDataset([a, b]).window(3, reduce=members_reducer)
+    assert view[3].data["members"] == [0]
+    assert view[4].data["members"] == [0, 1]
+
+    no_ids = FakeDataset(3)
+    view = ConcatDataset([no_ids, FakeDataset(3)]).window(3, reduce=members_reducer)
+    assert view[3].data["members"] == [0]
+
+    view = no_ids.repeat(2).window(3, reduce=members_reducer)
+    assert view[3].data["members"] == [0]
+    assert view[2].data["members"] == [0, 1, 2]
+
+    # Review 2026-12-09, relecture 0.11.1: the seam survives a view on the concat
+    cat = ConcatDataset([a, b])
+    for ds in (
+        cat.filter(np.arange(6)),
+        cat.cache(),
+        cat.select(["idx"]),
+        cat.filter(np.arange(1, 6)).select(["idx"]).cache(),
+    ):
+        view = ds.window(3, reduce=members_reducer)
+        assert view[len(ds) - 3].data["members"] == [0], type(ds).__name__
+
+
+def test_window_exposes_parent_keys():
+    """Review 2026-12-09 (core-time#5): a windowed view has keys, so concat,
+    join and filter on it work."""
+    ds = FakeDataset(4)
+    ds._set_keys(["a"])
+    win = ds.window(2, reduce=members_reducer)
+    assert win.keys == ["a"]
+    assert win.filter([0, 1]).keys == ["a"]
+    assert len(win.concat(win)) == 8
+    with pytest.raises(AttributeError, match="select"):
+        win.keys = ["b"]
+
+
+def test_the_concat_seam_survives_join_inference_and_window():
+    """CH-07, review of 2026-12-23: window() crossed the seam between two
+    recordings when one of these views sat in between."""
+    from apairo.dataset.concat import ConcatDataset
+
+    class Extra(FakeDataset):
+        _keys = ["extra"]
+
+        def _load(self, idx):
+            return Sample(data={"extra": idx})
+
+    class Reads:
+        input_keys = output_keys = ["idx"]
+
+        def __call__(self, samples):
+            return samples[-1]
+
+    FakeDataset._keys = ["idx"]
+    cat = ConcatDataset([FakeDataset(3), FakeDataset(3)])
+    for ds in (
+        cat.join(Extra(6)),
+        Extra(6).join(cat),
+        cat.join(Extra(6)).cache(),
+        cat.inference(["idx"]),
+        cat.window(2, reduce=Reads()),
+        cat.window(2, reduce=Reads(), boundary="drop"),
+        cat.inference(["idx"]).concat(FakeDataset(2)).filter(range(6)),
+    ):
+        seam = len(ds) // 2
+        view = ds.window(3, reduce=members_reducer)
+        assert len(view[seam].data["members"]) == 1, type(ds).__name__

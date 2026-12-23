@@ -192,3 +192,21 @@ def test_a_manifest_cannot_list_a_sequence_outside_the_root(tmp_path):
     _sidecar(root, "dataset.yaml", "version: 1\nsequences: seq\n")
     with pytest.raises(ConfigError, match="list of directory names"):
         RawDataset(root)
+
+
+@pytest.mark.parametrize("stamps", [[1.0, 2.0], [3.0, 1.0, 2.0], [1.0, np.nan, 2.0]])
+def test_check_reads_a_key_file_clock_before_any_loading(tmp_path, stamps, capsys):
+    """Review 2026-12-09: a ``key: {file}`` clock that loading refuses is
+    reported by ``check`` on a sequence that was never initialised."""
+    cam = tmp_path / "cam"
+    cam.mkdir()
+    for i in range(3):
+        np.save(cam / f"{i:06d}.npy", np.zeros(2))
+    np.savetxt(cam / "stamps.txt", stamps)
+    (tmp_path / "apairo.yaml").write_text(
+        "version: 1\nchannels:\n  cam: {loader: npys, key: {file: stamps.txt}}\n"
+    )
+    assert _run(["check", str(tmp_path)]) == 1
+    assert "stamps.txt" in capsys.readouterr().out
+    with pytest.raises(ValueError):
+        RawDataset(tmp_path)

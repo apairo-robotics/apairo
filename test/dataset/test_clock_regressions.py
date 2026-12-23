@@ -257,7 +257,7 @@ def test_window_frame_info_uses_anchor_row(rellis):  # M6 (window)
 
 def test_split_drops_transforms_filter_split_keeps_them(rellis):  # intended contract
     ds = Rellis3DDataset(rellis, keys=["lidar", "labels"]).transform(
-        "lidar", lambda p: p[:1]
+        "lidar", lambda p: p[:1], in_place=False
     )
     # split() re-instantiates -> a fresh pipeline (transforms dropped, by design)
     assert ds.split("train")[0].data["lidar"].shape[0] > 1
@@ -374,7 +374,7 @@ def test_filter_split_directory_split_preserves_transforms(tmp_path):  # M7b
                 tmp_path / "labels" / split / seq / f"{i:06d}.label"
             )
     ds = _GooseDS(str(tmp_path), keys=["lidar", "labels"]).transform(
-        "lidar", lambda p: p[:1]
+        "lidar", lambda p: p[:1], in_place=False
     )
     tr = ds.filter_split("train")  # was ValueError (no LST splits) before the fix
     assert len(tr) == 2  # only the train frames

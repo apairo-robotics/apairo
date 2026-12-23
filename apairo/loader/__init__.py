@@ -80,10 +80,28 @@ __all__ = [
 ]
 
 
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return not text.strip()
+    return True
+
+
 def load_timestamps(file):
     # atleast_1d: a single-frame channel's timestamps.txt is one line, which
     # np.loadtxt returns as a 0-d scalar -- callers index/iterate it as a 1-d array.
-    clock = np.atleast_1d(np.loadtxt(file))
+    try:
+        clock = np.atleast_1d(np.loadtxt(file))
+    except ValueError as exc:
+        lines = Path(file).read_text(encoding="utf-8").splitlines()
+        bad = next((i for i, ln in enumerate(lines, 1) if not _is_number(ln)), 1)
+        shown = lines[bad - 1].strip() if bad <= len(lines) else ""
+        raise ValueError(
+            f"{file}: line {bad} ('{shown}') is not a number. A clock file lists one "
+            f"number per line, in seconds -- not a date-time. Convert it, or "
+            f"declare the clock with a `key`."
+        ) from exc
     if clock.ndim != 1:
         raise ValueError(
             f"{file} holds {clock.shape[1]} columns: a clock file lists one time "
@@ -114,5 +132,5 @@ def loads_timestamps(keys: list, files: dict) -> dict:
 
 def load_profile(profile_path: str | Path) -> dict:
     """Load a YAML loader-profile file (an empty file reads as ``{}``)."""
-    with open(profile_path) as f:
+    with open(profile_path, encoding="utf-8") as f:
         return yaml.safe_load(f) or {}

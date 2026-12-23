@@ -192,3 +192,36 @@ def test_a_split_it_does_not_declare_is_refused(tmp_path):
     (tmp_path / "sequences" / "00" / "velodyne").mkdir(parents=True)
     with pytest.raises(ValueError, match="declares no splits.*sequences="):
         SemanticKittiDataset(tmp_path, keys=["lidar"], split="train")
+
+
+def test_a_times_file_of_the_wrong_length_is_refused(tmp_path):
+    """Review 2026-12-09: times.txt holds one row per frame on disk; with a scan
+    missing, rows would shift onto later frames, so loading refuses."""
+    seq = tmp_path / "sequences" / "00"
+    (seq / "velodyne").mkdir(parents=True)
+    (seq / "labels").mkdir()
+    for i in (0, 1, 3, 4):
+        _make_bin(seq / "velodyne" / f"{i:06d}.bin")
+        _make_label(seq / "labels" / f"{i:06d}.label")
+    np.savetxt(seq / "times.txt", np.arange(5) * 0.1)
+    with pytest.raises(ValueError, match=r"times.txt.*5 row.*4 frame"):
+        SemanticKittiDataset(tmp_path)
+
+
+def test_a_truncated_copy_keeps_its_times_and_poses(tmp_path):
+    """Review 2026-12-09, relecture 0.11.1: the first scans of a sequence with
+    its full times.txt (a mini copy) load, rows matched by stem; fewer rows
+    than frames are still refused."""
+    seq = tmp_path / "sequences" / "00"
+    (seq / "velodyne").mkdir(parents=True)
+    (seq / "labels").mkdir()
+    for i in range(3):
+        _make_bin(seq / "velodyne" / f"{i:06d}.bin")
+        _make_label(seq / "labels" / f"{i:06d}.label")
+    np.savetxt(seq / "times.txt", np.arange(10) * 0.1)
+    ds = SemanticKittiDataset(tmp_path)
+    assert [ds[i].timestamp for i in range(len(ds))] == pytest.approx([0, 0.1, 0.2])
+
+    np.savetxt(seq / "times.txt", np.arange(2) * 0.1)
+    with pytest.raises(ValueError, match=r"times.txt.*2 row.*3 frame"):
+        SemanticKittiDataset(tmp_path)

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import functools
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from apairo.core import AbstractDataset
 from apairo.core.sample import Sample
+from apairo.core.utils.exceptions import KeysEmptyError
 from apairo.core.utils.indexing import from_end
 
 if TYPE_CHECKING:
@@ -48,6 +50,21 @@ class ConcatDataset(AbstractDataset):
         keys = set(self.datasets[0].keys)
         for ds in self.datasets[1:]:
             keys &= set(ds.keys)
+        if not keys:
+            raise KeysEmptyError(
+                f"The datasets share no channel (they hold "
+                f"{[sorted(ds.keys) for ds in self.datasets]}): nothing to "
+                f"concatenate. Open them on a common set of keys."
+            )
+        if not all(ds.is_synchronous for ds in self.datasets) and any(
+            set(ds.keys) != keys for ds in self.datasets
+        ):
+            raise ValueError(
+                "Asynchronous datasets with different channels cannot be "
+                "concatenated: the events of the channels not shared would be "
+                "empty samples. Open every dataset on the same keys "
+                f"(shared: {sorted(keys)}), or synchronize them first."
+            )
         self._keys = sorted(keys)
 
     @property
@@ -106,13 +123,63 @@ class ConcatDataset(AbstractDataset):
         return self.datasets[ds_idx].frame_info(idx - offset)
 
     @functools.cached_property
+    def _frame_origins(self) -> np.ndarray:
+        return np.concatenate([ds._frame_origins for ds in self.datasets])
+
+    def _sequence_names(self) -> set:
+        # A child's name that no frame of it carries: a sequence left empty.
+        # The others are the names given here, qualified or not.
+        names = set(self.frame_sequence_ids.tolist())
+        for ds in self.datasets:
+            names |= ds._sequence_names() - set(ds.frame_sequence_ids.tolist())
+        return names
+
+    @functools.cached_property
     def frame_sequence_ids(self) -> np.ndarray:
         """Sequence id per global frame, concatenated from the children.
 
-        Ids are forwarded verbatim -- two children exposing the same id stay
-        indistinguishable. Raises ``AttributeError`` when any child exposes
-        none, so the availability probe keeps working."""
-        return np.concatenate([ds.frame_sequence_ids for ds in self.datasets])
+        Ids are forwarded verbatim, unless two different roots hold a sequence of
+        the same name (two tasks both in ``demo_0``...): every id is then
+        qualified by its root, ``"lift/demo_0"`` (the root's folder name, or its
+        position when the names do not tell them apart). Two views of the same
+        recording share its name, whatever the views. Raises
+        ``AttributeError`` when any child exposes none, so the availability
+        probe keeps working."""
+        ids = np.concatenate(
+            [np.asarray(ds.frame_sequence_ids, dtype=object) for ds in self.datasets]
+        )
+        # (name, folder) of each sequence, in order of appearance; the folder
+        # is unknown for data in memory, whose names are kept as they are.
+        frames = list(zip(ids.tolist(), self._frame_origins.tolist(), strict=True))
+        sequences = [pair for pair in dict.fromkeys(frames) if pair[1] is not None]
+        if len(sequences) == len({name for name, _ in sequences}):
+            return ids
+        roots = list(dict.fromkeys(Path(origin).parent for _, origin in sequences))
+        folders = [root.name for root in roots]
+        if len(set(folders)) < len(folders):
+            folders = [str(i) for i in range(len(folders))]
+        prefix = dict(zip(roots, folders, strict=True))
+        qualified = {
+            (name, origin): f"{prefix[Path(origin).parent]}/{name}"
+            for name, origin in sequences
+        }
+        return np.array([qualified.get(f, f[0]) for f in frames], dtype=object)
+
+    @functools.cached_property
+    def _frame_segment_ids(self) -> np.ndarray:
+        """Which child -- recursively, which leaf recording -- each global
+        frame comes from. Unlike :attr:`frame_sequence_ids` it tells apart two
+        children that share an id (or have none), so ``window()`` never
+        reaches across the seam between two concatenated recordings."""
+        parts = []
+        base = 0
+        for ds in self.datasets:
+            inner = getattr(ds, "_frame_segment_ids", None)
+            if inner is None:
+                inner = np.zeros(len(ds), dtype=np.intp)
+            parts.append(inner + base)
+            base += int(inner.max()) + 1 if len(inner) else 0
+        return np.concatenate(parts)
 
     @functools.cached_property
     def frame_stems(self) -> np.ndarray:
@@ -130,13 +197,33 @@ class ConcatDataset(AbstractDataset):
         the frame (see :meth:`AbstractDataset.load`)."""
         if key not in self._keys:
             raise KeyError(f"{key!r} is not a channel of this dataset: {self._keys}.")
+        if not self.is_synchronous:
+            # idx counts events of the timeline here, a child's load() counts
+            # frames of one channel: the two index spaces cannot be mixed.
+            raise AttributeError(
+                f"{type(self).__name__} of asynchronous datasets cannot load one "
+                f"channel alone; read the event, ds[idx].data[{key!r}], or "
+                f"synchronize first."
+            )
         if idx < 0:
             idx = from_end(idx, len(self))
         ds_idx, offset = self._dataset_idx_and_offset(idx)
         return self.datasets[ds_idx].load(key, idx - offset)
 
     def _reads_channel(self, key: str) -> bool:
-        return key in self._keys and all(ds._reads_channel(key) for ds in self.datasets)
+        return (
+            self.is_synchronous
+            and key in self._keys
+            and all(ds._reads_channel(key) for ds in self.datasets)
+        )
+
+    def _stored_channel(self, key: str, idx: int):
+        """The owning child's: concatenating does not change what a channel
+        holds."""
+        if key not in self._keys:
+            return super()._stored_channel(key, idx)
+        ds_idx, offset = self._dataset_idx_and_offset(idx)
+        return self.datasets[ds_idx]._stored_channel(key, idx - offset)
 
     def _load(self, idx: int) -> Sample:
         ds_idx, offset = self._dataset_idx_and_offset(idx)
@@ -145,6 +232,17 @@ class ConcatDataset(AbstractDataset):
             data={k: sample.data[k] for k in self._keys if k in sample.data},
             timestamp=sample.timestamp,
         )
+
+
+class _Repeated(ConcatDataset):
+    """``repeat()`` as :meth:`~AbstractDataset.inference` replays it, for the
+    frames picked or paired by position after it. The copies are one dataset,
+    so a sample keeps every channel: a concatenation would drop those a step
+    publishes, which inference() may be asked for."""
+
+    def _load(self, idx: int) -> Sample:
+        ds_idx, offset = self._dataset_idx_and_offset(idx)
+        return self.datasets[ds_idx][idx - offset]
 
 
 class SynchronizedSequences(ConcatDataset):

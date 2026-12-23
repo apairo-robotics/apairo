@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import contextlib
+import re
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -7,6 +10,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from apairo.core import AbstractDataset, AbstractLoader, FrameRef
+from apairo.core.channel_files import incomplete_message, is_incomplete
 from apairo.core.config import (
     CHANNELS_FILE,
     CONFIG_DIR,
@@ -23,7 +27,7 @@ from apairo.core.config import (
     register_raw_channel as _register_raw_channel,
 )
 from apairo.core.formats import Format, detect_format, find_format, formats, get_format
-from apairo.core.naming import channel_frame_files
+from apairo.core.naming import channel_frame_files, order_changed, variant_suffixes
 from apairo.core.sample import Sample
 from apairo.dataset.registry import resolve_declaration
 from apairo.loader import load_profile, load_timestamps, loads_timestamps
@@ -51,7 +55,10 @@ def _bare_channel_entries(directory: Path) -> dict[str, dict]:
     channel (a table) are one channel each, named after the file stem, or after
     the directory when the file is alone. Every entry reads from
     ``directory: "."``. Empty as soon as the directory has a sub-directory: that
-    is a sequence or a root, and its channels are its sub-directories."""
+    is a sequence or a root, and its channels are its sub-directories. Empty
+    too for the unfinished output of a preprocess run."""
+    if is_incomplete(directory):
+        return {}
     if any(p.is_dir() and not p.name.startswith(".") for p in directory.iterdir()):
         return {}
     name = directory.name
@@ -64,11 +71,13 @@ def _bare_channel_entries(directory: Path) -> dict[str, dict]:
         entries[name] = {"kind": "raw", "loader": frames.name, "directory": "."}
         for suffix, frag in _suffix_channel_entries(directory, frames.name).items():
             entries[f"{name}_{suffix}"] = {"kind": "raw", **frag, "directory": "."}
+    claimed = set(frames.data_files(directory)) if frames is not None else set()
     per_file = [
         (fmt, p.name)
         for fmt in formats()
         if fmt.one_channel_per_file
         for p in fmt.data_files(directory)
+        if frames is None or p not in claimed  # a frame is not also a table
     ]
     for fmt, filename in per_file:
         key = name if (len(per_file) == 1 and not entries) else Path(filename).stem
@@ -189,6 +198,70 @@ class _ChannelDeclaration:
 _UNDECLARED = _ChannelDeclaration()
 
 
+# Set while a root opens its sequences: what each would warn about goes there, as
+# ``(kind, channel, sequence)``, and the root warns once.
+_notices: list[tuple[str, str, str]] | None = None
+
+
+@contextlib.contextmanager
+def one_warning_per_root(total: int):
+    """Gather what the *total* sequences opened inside would warn about, one
+    warning each, and say it once for the root on the way out."""
+    global _notices
+    outer, _notices = _notices, []
+    try:
+        yield
+        found = _notices
+    finally:
+        _notices = outer
+    by_channel: dict[str, dict[str, list[str]]] = {}
+    for kind, channel, sequence in found:
+        by_channel.setdefault(kind, {}).setdefault(channel, []).append(sequence)
+    if "clockless" in by_channel:
+        everywhere, partly = [], []
+        for channel, seqs in by_channel["clockless"].items():
+            if len(seqs) == total:
+                everywhere.append(f"'{channel}'")
+            else:
+                shown = ", ".join(seqs[:3]) + (", ..." if len(seqs) > 3 else "")
+                partly.append(f"'{channel}' in {len(seqs)} of {total} ({shown})")
+        said = []
+        if everywhere:
+            said.append(
+                f"{', '.join(everywhere)} in every sequence that was opened: not loaded."
+            )
+        if partly:
+            said.append(
+                f"{'; '.join(partly)}: not loaded there, and since a root "
+                f"synchronizes on the channels every sequence has, "
+                f"synchronize() leaves it out of ALL the sequences."
+            )
+        warnings.warn(
+            f"Channels without a clock (no timestamps.txt, `key` or "
+            f"`timestamps_from`): {' '.join(said)} To load one, declare its clock "
+            f"in apairo.yaml; to silence this, pass keys=[...].",
+            stacklevel=5,
+        )
+    for channel, seqs in by_channel.get("order", {}).items():
+        _warn_old_order(channel, seqs, stacklevel=6)
+
+
+def _warn_old_order(channel: str, sequences: list[str], *, stacklevel: int) -> None:
+    shown = ", ".join(f"'{s}'" for s in sequences[:3])
+    more = f" and {len(sequences) - 3} more" if len(sequences) > 3 else ""
+    warnings.warn(
+        f"Preprocessed channel '{channel}' in {shown}{more} was written by an "
+        f"apairo that read the frames of its source in another order (names with "
+        f"unpadded numbers): its rows are most likely paired with the wrong "
+        f"frames. Recompute it: ds.run_preprocess(<preprocessor>, overwrite=True).",
+        stacklevel=stacklevel,
+    )
+
+
+class NoNewChannels(ValueError):
+    """``init(merge=True)`` found nothing to add to an initialised sequence."""
+
+
 class AsyncLayoutDataset(AbstractDataset):
     r"""Abstract *asynchronous layout* loader (one subdirectory per channel).
 
@@ -271,14 +344,17 @@ class AsyncLayoutDataset(AbstractDataset):
         # Human declarations overlay the machine registry, per channel and per
         # field, least specific first: the root's propagated declaration, the
         # sequence's own apairo.yaml, then an explicit declare= file.
+        declared_names: set[str] = set()  # what a human named, not what a scan found
+        layers = []
         if declare_base is not None:
-            channels = merge_declared_channels(channels, read_declaration(declare_base))
+            layers.append(read_declaration(declare_base))
         if declaration_exists(directory):
-            channels = merge_declared_channels(
-                channels, read_declaration(declaration_path(directory))
-            )
+            layers.append(read_declaration(declaration_path(directory)))
         if declare is not None:
-            channels = merge_declared_channels(channels, read_declaration(declare))
+            layers.append(read_declaration(declare))
+        for layer in layers:
+            channels = merge_declared_channels(channels, layer)
+            declared_names.update(layer)
         self._alias_of: dict[str, str] = {
             k: v["alias"] for k, v in channels.items() if v.get("alias")
         }
@@ -355,6 +431,11 @@ class AsyncLayoutDataset(AbstractDataset):
             )
             if resolved.is_dir():
                 self._files[self._public(real)] = str(resolved)
+            else:
+                # A declared directory that is not there is a missing channel,
+                # not licence to read the same-name directory: that holds other
+                # data (lidar/ for a mistyped lidar_deskewed).
+                self._files.pop(self._public(real), None)
 
         # Sub-channels that share another channel's directory instead of owning
         # one: a suffixed per-frame variant (*_intensity.npy), or a colocated
@@ -383,14 +464,105 @@ class AsyncLayoutDataset(AbstractDataset):
             # is the union over its sequences) may name channels this sequence
             # does not hold -- skip them here instead of failing the sequence.
             # An explicitly requested channel still errors below.
-            keys = [k for k in keys if k in self._files]
+            misread = self._misread_suffixes(declared_names)
+            keys = [k for k in keys if k in self._files and k not in misread]
+            keys = self._drop_clockless_detected(keys, declared_names, directory)
+            keys = self._drop_incomplete(keys)
         missing = set(keys) - set(self._files)
         if missing:
             raise KeyError(f"Keys not found in dataset directory: {missing}")
+        unregistered = sorted(set(keys) - set(self._profile))
+        if unregistered:
+            raise KeyError(
+                f"{', '.join(map(repr, unregistered))} is in '{directory}' but not "
+                f"registered: no loader is known for it. `apairo init {directory}` "
+                f"adds the channels .apairo/channels.yaml lacks."
+            )
 
         self._keys: list[str] = []
         self._set_keys(keys)
         self._init()
+
+    def _drop_clockless_detected(
+        self, keys: list[str], declared: set[str], directory: Path
+    ) -> list[str]:
+        """Load-everything mode: set aside a channel the scan found (nobody
+        declared it) that has no clock -- a static ``map/``, a ``logs/`` folder --
+        instead of refusing the whole sequence. One warning names them. A
+        declared channel, or one asked for in ``keys=[...]``, still errors."""
+        providers = getattr(self, "_key_providers", {})
+        named = {self._public(n) for n in declared}
+        kept: list[str] = []
+        dropped: list[str] = []
+        for k in keys:
+            clocked = (
+                k in named
+                or self._declaration(k).meta.get("kind", "raw") != "raw"
+                or k in providers
+                or k in self._timestamp_aliases
+                or self._declaration(k).key
+                or (Path(self._files[k]) / "timestamps.txt").exists()
+            )
+            (kept if clocked else dropped).append(k)
+        if dropped and kept and _notices is not None:
+            _notices.extend(("clockless", k, directory.name) for k in dropped)
+        elif dropped and kept:  # nothing left to load: the usual error says why
+            names = ", ".join(f"'{k}'" for k in dropped)
+            warnings.warn(
+                f"Channel(s) {names} in '{directory.name}' have no clock "
+                f"(no timestamps.txt, `key` or `timestamps_from`) and are not "
+                f"loaded. To load one, declare its clock in apairo.yaml; to "
+                f"silence this, pass keys=[...].",
+                stacklevel=3,
+            )
+        return kept if kept else keys
+
+    def _base_of(self, key: str) -> str | None:
+        """The channel that owns the directory suffixed sub-channel *key* reads."""
+        for other, d in self._declared.items():
+            if (
+                not d.shares_a_directory
+                and other in self._profile
+                and self._files.get(other) == self._files.get(key)
+            ):
+                return other
+        return None
+
+    def _misread_suffixes(self, declared: set[str]) -> set[str]:
+        """Suffixed sub-channels a scan registered before a ``key``/``order`` regex
+        said the ``_`` is part of the frame name (``cam_137`` out of
+        ``<sec>_<ms>`` stems): they hold frames of the base channel."""
+        named = {self._public(n) for n in declared}
+        by_base: dict[str, dict[str, str]] = {}
+        for key, d in self._declared.items():
+            if d.suffix and key not in named and key in self._files:
+                base = self._base_of(key)
+                spec = base and (
+                    self._declaration(base).order or self._declaration(base).key
+                )
+                if base and isinstance(spec, dict) and spec.get("name"):
+                    by_base.setdefault(base, {})[key] = d.suffix
+        misread: set[str] = set()
+        for base, suffixes in by_base.items():
+            d = self._declaration(base)
+            regex = re.compile((d.order or d.key or {})["name"])
+            files = get_format(self._profile[base]).data_files(Path(self._files[base]))
+            real = set(variant_suffixes(files, regex, suffixes.values()))
+            misread |= {k for k, s in suffixes.items() if s not in real}
+        return misread
+
+    def _drop_incomplete(self, keys: list[str]) -> list[str]:
+        """Load-everything mode: set aside, with a warning, the output of a
+        preprocess run that has not finished. Asked for by name, it errors."""
+        unfinished = [k for k in keys if is_incomplete(self._files[k])]
+        if not unfinished or len(unfinished) == len(keys):
+            return keys
+        for k in unfinished:
+            warnings.warn(
+                f"Channel '{k}' is not loaded: {incomplete_message(self._files[k])}",
+                stacklevel=3,
+            )
+        return [k for k in keys if k not in unfinished]
 
     # ------------------------------------------------------------------ alias
 
@@ -511,7 +683,7 @@ class AsyncLayoutDataset(AbstractDataset):
                 added += 1
             if added == 0:
                 detail = f" (checked: {raw_keys})" if raw_keys else ""
-                raise ValueError(
+                raise NoNewChannels(
                     f"No new recognizable channels found in '{directory}'{detail}."
                 )
             return directory / CONFIG_DIR / CHANNELS_FILE
@@ -650,33 +822,107 @@ class AsyncLayoutDataset(AbstractDataset):
         channel it does not declare, or on an instance built without one)."""
         return getattr(self, "_declared", {}).get(key, _UNDECLARED)
 
+    def _open_loader(self, key: str) -> AbstractLoader:
+        fmt = get_format(self._profile[key])
+        return fmt.open(
+            Path(self._files[key]), self._channel_meta(key), self._frame_files(key)
+        )
+
+    def _frame_files(self, key: str) -> list[str] | None:
+        """The frame files of channel *key*, in order; ``None`` when its format
+        lists them itself."""
+        fmt = get_format(self._profile[key])
+        directory = self._files[key]
+        meta = self._channel_meta(key)
+        order_provider = getattr(self, "_order_providers", {}).get(key)
+        if order_provider is not None:  # subclass callable: directory -> filenames
+            return list(order_provider(directory))
+        # An `order` / `key` regex or a suffix picks the files; otherwise the
+        # format lists its own. The files a suffixed sub-channel of this
+        # directory reads are its own, not frames of the base channel.
+        base = self._base_of(key) if self._declaration(key).suffix else None
+        return channel_frame_files(
+            fmt,
+            directory,
+            meta,
+            label=f"Channel '{key}'",
+            suffixes=[
+                d.suffix
+                for k, d in getattr(self, "_declared", {}).items()
+                if d.suffix and k != key and self._files.get(k) == directory
+            ],
+            base=self._channel_meta(base) if base else None,
+        )
+
+    def _source_channels(self, key: str, seen: frozenset = frozenset()) -> set[str]:
+        """The raw channels preprocessed channel *key* was computed from, through
+        any preprocessed one in between. A preprocessor that declares neither
+        ``sources`` nor ``timestamps_from`` records none: any raw channel may
+        then be the source."""
+        meta = self._declaration(key).meta
+        if meta.get("kind", "raw") != "preprocess":
+            return {key}
+        recorded = [meta.get("timestamps_from"), *(meta.get("sources") or ())]
+        sources = {self._public(s) for s in recorded if s} or {
+            k
+            for k, d in self._declared.items()
+            if d.meta.get("kind", "raw") == "raw" and not d.shares_a_directory
+        }
+        found: set[str] = set()
+        for source in sources - seen:
+            if source in self._files and source in self._profile:
+                found |= self._source_channels(source, seen | {key})
+        return found
+
+    def _in_old_order(self, key: str) -> bool:
+        """Was preprocessed channel *key* written by apairo <= 0.11 from a source
+        whose frames are read in another order now? Its row ``i`` is then the
+        output of another frame than the source's row ``i``. Recognised by the
+        absence of the ``frame_order`` field, the names on disk, and as many rows
+        as the source has frames."""
+        meta = self._declaration(key).meta
+        if meta.get("kind", "raw") != "preprocess" or meta.get("frame_order"):
+            return False
+        for source in self._source_channels(key):
+            if source in getattr(self, "_order_providers", {}):
+                continue  # the caller's own order
+            try:
+                files = self._frame_files(source)
+            except (OSError, ValueError):
+                continue  # loading that channel reports it
+            if files and len(files) == len(self.loaders[key]):
+                fmt = get_format(self._profile[source])
+                source_meta = self._channel_meta(source)
+                if order_changed(fmt, self._files[source], source_meta, files):
+                    return True
+        return False
+
     def _init_loaders(self) -> None:
-        loaders: dict[str, AbstractLoader] = {}
         for key in self._keys:
-            fmt = get_format(self._profile[key])
-            directory = self._files[key]
-            meta = self._channel_meta(key)
-            order_provider = getattr(self, "_order_providers", {}).get(key)
-            if order_provider is not None:  # subclass callable: directory -> filenames
-                files: list[str] | None = list(order_provider(directory))
-            else:
-                # An `order` / `key` regex or a suffix picks the files; otherwise
-                # the format lists its own.
-                files = channel_frame_files(
-                    fmt, directory, meta, label=f"Channel '{key}'"
+            if is_incomplete(self._files[key]):
+                raise ValueError(
+                    f"Channel '{key}': {incomplete_message(self._files[key])}"
                 )
-            loaders[key] = fmt.open(Path(directory), meta, files)
-        self.loaders: dict[str, AbstractLoader] = loaders
+        self.loaders: dict[str, AbstractLoader] = {
+            key: self._open_loader(key) for key in self._keys
+        }
         self.timestamps: dict[str, np.ndarray] = self._collect_timestamps()
         self._check_clock_coverage()
+        for key in self._keys:
+            if self._in_old_order(key):
+                name = Path(self._files[key]).parent.name
+                if _notices is not None:
+                    _notices.append(("order", key, name))
+                else:
+                    _warn_old_order(key, [name], stacklevel=6)
         self.end_of_time: float = get_end_of_time(self.timestamps) + 1.0
 
-    def _as_key_array(self, key: str, values) -> np.ndarray:
+    def _as_key_array(self, key: str, values, loader=None) -> np.ndarray:
         """Validate + normalize a channel's key array: 1-D float, one value per
         frame, non-decreasing -- the timeline and ``synchronize()`` need each
         channel's keys in ascending order."""
         arr = np.atleast_1d(np.asarray(values, dtype=float)).ravel()
-        n = len(self.loaders[key])
+        n = len(loader if loader is not None else self.loaders[key])
         if len(arr) != n:
             raise ValueError(
                 f"Channel '{key}': its key provider returned {len(arr)} value(s) for "
@@ -767,6 +1013,15 @@ class AsyncLayoutDataset(AbstractDataset):
         regardless of the order channels are processed in."""
         timestamps: dict[str, np.ndarray] = {}
         fallback: list[str] = []
+        # A source that is not loaded is opened here, for its clock only.
+        opened: dict[str, AbstractLoader] = {}
+
+        def loader_of(key: str) -> AbstractLoader:
+            if key in self.loaders:
+                return self.loaders[key]
+            if key not in opened:
+                opened[key] = self._open_loader(key)
+            return opened[key]
 
         def own_clock(key: str) -> np.ndarray | None:
             """A channel's own clock (provider > key spec > timestamps.txt), moved
@@ -776,11 +1031,13 @@ class AsyncLayoutDataset(AbstractDataset):
                 return timestamps[key]
             provider = getattr(self, "_key_providers", {}).get(key)
             if provider is not None:  # subclass callable: filenames -> key array
+                loader = loader_of(key)
                 clock = self._as_key_array(
-                    key, provider(getattr(self.loaders[key], "files", None))
+                    key, provider(getattr(loader, "files", None)), loader
                 )
             elif self._declaration(key).key:  # declarative key, parsed in memory
-                clock = self._as_key_array(key, self._parse_key(key))
+                loader = loader_of(key)
+                clock = self._as_key_array(key, self._parse_key(key, loader), loader)
             elif (Path(self._files[key]) / "timestamps.txt").exists():
                 clock = load_timestamps(Path(self._files[key]) / "timestamps.txt")
             else:
@@ -788,25 +1045,42 @@ class AsyncLayoutDataset(AbstractDataset):
             timestamps[key] = clock - self._latency(key)
             return timestamps[key]
 
+        def clock_of(key: str, chain: tuple[str, ...] = ()) -> np.ndarray | None:
+            """The clock of *key*: its own, else the one it borrows, followed
+            down the ``timestamps_from`` chain whatever the channel names."""
+            clock = own_clock(key)
+            if clock is not None or key not in self._timestamp_aliases:
+                return clock
+            if key in chain:
+                raise ValueError(
+                    f"timestamps_from forms a cycle: "
+                    f"{' -> '.join((*chain, key))}. Give one of them its own clock."
+                )
+            src = self._timestamp_aliases[key]
+            if src not in self._files:
+                raise ValueError(
+                    f"'{key}' shares timestamps with '{src}' (timestamps_from), "
+                    f"but '{src}' is not a channel of this sequence."
+                )
+            src_clock = clock_of(src, (*chain, key))
+            if src_clock is None:
+                raise ValueError(
+                    f"'{key}' shares timestamps with '{src}' (timestamps_from), "
+                    f"but '{src}' has no resolvable clock (no key spec, provider, "
+                    f"or timestamps.txt)."
+                )
+            # The source's corrected clock, then this channel's own latency.
+            timestamps[key] = src_clock - self._latency(key)
+            return timestamps[key]
+
         for key in self._keys:
-            if own_clock(key) is not None:
-                continue
-            if key in self._timestamp_aliases:  # timestamps_from a source channel
-                src = self._timestamp_aliases[key]
-                src_clock = own_clock(src)
-                if src_clock is None:
-                    raise ValueError(
-                        f"'{key}' shares timestamps with '{src}' (timestamps_from), "
-                        f"but '{src}' has no resolvable clock (no key spec, provider, "
-                        f"or timestamps.txt)."
-                    )
-                # The source's corrected clock, then this channel's own latency.
-                timestamps[key] = src_clock - self._latency(key)
-            else:
+            if clock_of(key) is None:
                 fallback.append(key)
         if fallback:
             for key, clock in loads_timestamps(fallback, self._files).items():
                 timestamps[key] = clock - self._latency(key)
+        # Only what was asked for: a source opened for its clock stays internal.
+        timestamps = {k: timestamps[k] for k in self._keys if k in timestamps}
         for key in self._keys:
             clock = timestamps.get(key)
             if clock is not None and not np.all(np.isfinite(clock)):
@@ -854,7 +1128,7 @@ class AsyncLayoutDataset(AbstractDataset):
         except ValueError as exc:
             raise ValueError(f"Channel '{key}': {exc}") from None
 
-    def _parse_key(self, key: str) -> np.ndarray:
+    def _parse_key(self, key: str, loader=None) -> np.ndarray:
         r"""A channel's alignment key from its ``key`` spec, computed in memory --
         nothing is written. The core's forms:
 
@@ -876,9 +1150,10 @@ class AsyncLayoutDataset(AbstractDataset):
         assert spec is not None  # called for a channel that declares a key
         label = f"Channel '{key}'"
         fmt = get_format(self._profile[key])
+        loader = loader if loader is not None else self.loaders[key]
         own = [form for form in spec if form in fmt.key_forms]
         if own:
-            return fmt.clock(self.loaders[key], spec, label)
+            return fmt.clock(loader, spec, label)
         extra = [
             form for form in spec if form not in ("name", "file", "units", "scale")
         ]
@@ -890,7 +1165,7 @@ class AsyncLayoutDataset(AbstractDataset):
                 + (f" -- {', '.join(providers)} does." if providers else ".")
             )
         directory = Path(self._files[key])
-        files = getattr(self.loaders[key], "files", None)
+        files = getattr(loader, "files", None)
         if "file" not in spec and files is None:
             raise ValueError(
                 f"{label} declares a filename-parsed key but its loader "

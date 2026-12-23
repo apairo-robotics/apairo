@@ -234,3 +234,57 @@ def test_npys_and_bin_write_the_bytes_they_always_did(tmp_path, loader, frame):
         w.add(frame, stem="000000")
     written = tmp_path / "seq" / "gt" / f"000000{legacy[1]}"
     assert written.read_bytes() == expected.read_bytes()
+
+
+def test_resuming_keeps_the_alias_and_latency(tmp_path):
+    """Review 2026-12-23: closing rebuilt the entry, so the alias the user set
+    was lost and the clock moved by the latency, without a word."""
+    from apairo import RawDataset
+    from apairo.core.config import read_config, write_config
+
+    with ChannelWriter(tmp_path, "gt") as w:
+        w.add(np.zeros(3), "000000", timestamp=1.0)
+    cfg = read_config(tmp_path)
+    cfg["channels"]["gt"] |= {"alias": "labels", "latency": 0.5}
+    write_config(tmp_path, cfg)
+    with ChannelWriter(tmp_path, "gt") as w:
+        w.add(np.zeros(3), "000001", timestamp=2.0)
+    ds = RawDataset(tmp_path)
+    np.testing.assert_allclose(ds.timestamps["labels"], [0.5, 1.5])
+
+
+def test_rewriting_a_jpg_frame_replaces_it(tmp_path):
+    """Review 2026-12-23: 000001.png was written beside 000001.jpg, a fourth
+    frame for three timestamps, and the channel no longer opened."""
+    from PIL import Image
+
+    from apairo import RawDataset
+
+    cam = tmp_path / "cam"
+    cam.mkdir()
+    for i in range(3):
+        Image.fromarray(np.full((8, 8), i, np.uint8)).save(cam / f"{i:06d}.jpg")
+    np.savetxt(cam / "timestamps.txt", [0.0, 1.0, 2.0])
+    RawDataset(tmp_path)
+    with ChannelWriter(tmp_path, "cam", loader="img") as w:
+        w.add(np.full((8, 8), 99, np.uint8), "000001", timestamp=1.0)
+    ds = RawDataset(tmp_path)
+    assert len(ds) == 3 and ds[1].data["cam"][0, 0] == 99
+
+
+@pytest.mark.parametrize(
+    ("fmt", "array"),
+    [
+        ("img", np.zeros((0, 4), np.uint8)),
+        ("img", np.zeros((4, 0, 3), np.uint8)),
+        ("csv", np.zeros((5, 0))),
+        ("csv", np.zeros((0, 3))),
+        ("zarr", np.zeros((2, 3), np.longdouble)),
+        ("zarr", np.zeros((2, 3), np.clongdouble)),
+    ],
+)
+def test_can_write_refuses_what_does_not_read_back(fmt, array):
+    """Review 2026-12-23: accepted, then refused or unreadable."""
+    from apairo.core.formats import get_format
+
+    assert not get_format(fmt).can_write(array)

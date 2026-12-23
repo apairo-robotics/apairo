@@ -1,5 +1,7 @@
 """run_preprocess(..., reuse=True): recipe-addressed idempotency."""
 
+import os
+
 import numpy as np
 import pytest
 
@@ -68,3 +70,65 @@ def test_default_still_raises_on_existing(seq):
     TartanKittiDataset.run_preprocess(_Scale(2), seq)
     with pytest.raises(FileExistsError):
         TartanKittiDataset.run_preprocess(_Scale(2), seq)  # no reuse, no overwrite
+
+
+class _Private(_Scale):
+    """Its parameter is private, and get_config() is how it is rebuilt."""
+
+    def __init__(self, factor: float) -> None:
+        self._factor = factor
+
+    def get_config(self) -> dict:
+        return {"factor": self._factor}
+
+
+def test_recipe_uses_get_config_when_there_is_one():
+    """Review 2026-12-09: a private parameter did not enter the recipe, so
+    reuse=True kept an output computed with another value."""
+    assert _recipe_key(_Private(2)) != _recipe_key(_Private(3))
+    assert _recipe_key(_Private(2)) == _recipe_key(_Private(2))
+
+
+_RECIPE_SCRIPT = """
+import json
+from apairo.core.preprocessor import FramePreprocessor
+from apairo.preprocess.runner import _recipe_key
+
+class P(FramePreprocessor):
+    output_key = "out"
+    input_keys = ["a"]
+    timestamps_from = "a"
+
+    def get_config(self):
+        return {"fn": json.dumps, "names": {"b", "a", "c", "d"}, "bad": object()}
+
+    def __call__(self, s):
+        return s.data["a"]
+
+class Q(P):
+    def get_config(self):
+        return {"fn": json.dumps, "names": {"b", "a", "c", "d"}}
+
+print(_recipe_key(P()), _recipe_key(Q()))
+"""
+
+
+def test_recipe_key_with_get_config_is_the_same_in_every_process():
+    """Review 2026-12-09, relecture 0.11.1: a function or a set in get_config()
+    went through str(), so every process hashed it differently."""
+    import subprocess
+    import sys
+
+    def run(seed):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        out = subprocess.run(
+            [sys.executable, "-c", _RECIPE_SCRIPT],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return out.stdout.split()
+
+    a, b = run("1"), run("2")
+    assert a == b

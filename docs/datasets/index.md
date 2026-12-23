@@ -11,13 +11,14 @@
 | `TartanKittiDataset` | asynchronous | any TartanDrive v2 channel | Fixed channel profile; auto-discovers channels via `.apairo` |
 
 `RawDataset` also reads datasets it has no class for, from a declaration alone.
-The declarations of two of them ship with apairo, by name, each with a guide
+The declarations of four of them ship with apairo (five declarations), by name, each with a guide
 checked against real sequences:
 
 | Dataset | Declaration | Domain | What the declaration says |
 |---|---|---|---|
 | [TUM RGB-D](tum-rgbd.md) | `tum_rgbd` | indoor RGB-D SLAM | image clocks in `<sec>.<usec>` filenames, trajectory and accelerometer tables at the sequence root |
 | [EuRoC MAV](euroc.md) | `euroc_vicon_room`, `euroc_machine_hall` | drone visual-inertial odometry | image clocks in nanosecond filenames, one `data.csv` per sensor |
+| [REASSEMBLE](hdf5.md) | `reassemble` | robot manipulation, one HDF5 file per demonstration | every sensor on its own clock inside the HDF5 file, the cameras as MP4 bytes; see [HDF5 containers](hdf5.md) |
 | [KUKA F/T and IMU](kuka-ft-imu.md) | `kuka_ft_imu` | robot arm, contact estimation | one CSV per sensor, each with its microsecond clock; the IMU's documented latency |
 
 ### Installing a standard dataset
@@ -57,8 +58,8 @@ ds = apairo.Rellis3DDataset("/data/rellis", keys=["lidar"])
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `root_dir` | `str \| Path` | -- | Dataset root directory |
-| `keys` | `list[str] \| None` | all non-optional keys | Modalities to load |
-| `split` | `str \| None` | `None` | Restrict to a named split (e.g. `"train"`, `"val"`, `"test"`) |
+| `keys` | `list[str] \| None` | every non-optional key found on disk | Modalities to load |
+| `split` | `str \| None` | `None` | Restrict to a named split (e.g. `"train"`, `"val"`, `"test"`). Accepted only if the profile declares splits (GOOSE does, SemanticKITTI and Rellis-3D do not); otherwise `ValueError`, and `sequences` is the way to restrict |
 | `sequences` | `list[str] \| None` | all | Restrict to these sequence ids -- the symmetric counterpart of `split` |
 
 ### Expected directory layouts
@@ -101,7 +102,7 @@ ds = apairo.Rellis3DDataset("/data/rellis", keys=["lidar"])
       Rellis-3D/
         00000/
           os1_cloud_node_kitti_bin/    000000.bin  ...
-          os1_cloud_node_kitti_label/  000000.label  ...
+          os1_cloud_node_semantickitti_label_id/  000000.label  ...
         00001/
           ...
     ```

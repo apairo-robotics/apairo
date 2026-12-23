@@ -64,7 +64,8 @@ ds = ds.transform("lidar", Normalize())      # step 1 — on the full dataset
 view = ds.filter("trav_gt", lambda gt: ...)  # step 2 — restrict frames
 view = view.transform("lidar", Voxelize())   # step 3 — only on kept frames
 
-train = DataLoader(view, batch_size=4)
+# collate_fn=list: a batch is a list of Sample (torch's default collate refuses them)
+train = DataLoader(view, batch_size=4, collate_fn=list)
 ```
 
 Filters also chain:
@@ -129,4 +130,5 @@ The disk is read once; fold construction costs only the numpy masking.
 | **Chaining** | `FilteredView` is a full `AbstractDataset` — `.transform()` and `.filter()` work on it. |
 | **`view.indices`** | `np.ndarray` of global indices — saveable and reloadable. |
 | **Per-channel sweep** | `filter(key, fn)` loads only the specified channel during the sweep, skipping all other I/O. Synchronous datasets only — on an async dataset, call `synchronize()` first. |
+| **`filter_sequences(names)`** | Keeps the frames of the named sequences. A name the dataset does not have raises `KeyError`. |
 | **`frame_sequence_ids`** | `ProfiledDataset` property — maps each global frame index to its sequence ID, enabling sequence-aware splits after filtering. |

@@ -4,6 +4,7 @@ core: every format-specific decision lives in one of these classes."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import numpy as np
 
 from apairo.core.config import KEY_UNITS
 from apairo.core.formats import Facts, Format
-from apairo.core.keys import epoch_unit, parse_column_key
+from apairo.core.keys import epoch_unit, parse_column_key, to_seconds
 from apairo.core.naming import is_frame_file
 from apairo.loader.bin_loader import BINLoader
 from apairo.loader.csv_loader import CSVLoader, looks_like_table, scan_table
@@ -125,6 +126,21 @@ class BinFormat(Format):
         size = (directory / files[0]).stat().st_size  # sized, not read
         return Facts(frames=len(files), shape=[size // 16, 4], dtype="float32")
 
+    def sample_issues(self, key: str, directory: Path, files: list[str]) -> list[str]:
+        # Frames of another width (6 with a ring and a time) read without error
+        # whenever the size happens to divide; one that does not gives it away.
+        step = max(1, len(files) // 8)
+        for name in [*files[::step], *files[-1:]]:
+            if (directory / name).stat().st_size % 16:
+                return [
+                    f"channel '{key}': {name} is not a whole number of (x, y, z, "
+                    f"intensity) float32 points (its size is not a multiple of 16 "
+                    f"bytes); the `bin` format reads 4 values per point, so frames "
+                    f"with more columns would be misread -- read them with another "
+                    f"format (npy, or a plugin)"
+                ]
+        return []
+
 
 class PcdFormat(Format):
     """One PCL ``.pcd`` point cloud per frame; ``fields`` pins the columns kept,
@@ -161,6 +177,8 @@ class ImgFormat(Format):
     write_suffix = ".png"  # lossless: what is written reads back unchanged
 
     def can_write(self, array: np.ndarray) -> bool:
+        if array.size == 0:  # no image has a zero side
+            return False
         if array.dtype == np.uint8:
             return array.ndim == 2 or (array.ndim == 3 and array.shape[2] in (3, 4))
         return array.dtype == np.uint16 and array.ndim == 2  # a depth map
@@ -182,12 +200,33 @@ class ZarrFormat(Format):
     priority = 10
 
     def detect(self, directory: Path) -> bool:
-        return (directory / ".zarray").exists() or (directory / "zarr.json").exists()
+        if (directory / ".zarray").exists():
+            return True
+        try:  # zarr 3 gives a group the same file as an array
+            meta = json.loads((directory / "zarr.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(meta, dict) and meta.get("node_type") == "array"
 
     def open(self, directory: Path, meta: dict, files: list[str] | None = None):
         return ZarrLoader(directory)
 
+    def owned_names(self, directory: Path, key: str) -> set[str] | None:
+        # Metadata, then chunks: `c/` in zarr 3, `0`, `0.0` or `0/` in zarr 2.
+        return {
+            p.name
+            for p in directory.iterdir()
+            if re.fullmatch(
+                r"zarr\.json|\.z(array|attrs|group|metadata)|c|\d+(\.\d+)*"
+                r"|.*\.partial",
+                p.name,
+            )
+        }
+
     def can_write(self, array: np.ndarray) -> bool:
+        # Zarr has no type for a long double, even where it is as wide as a double.
+        if array.dtype.char in "gG":
+            return False
         return array.ndim >= 1 and array.dtype != object
 
     def write_channel(self, directory: Path, name: str, array: np.ndarray) -> None:
@@ -242,7 +281,8 @@ class CsvFormat(Format):
 
     def can_write(self, array: np.ndarray) -> bool:
         # A table reads back as float64 rows: only that comes back unchanged.
-        return array.ndim == 2 and array.dtype == np.float64
+        # A table with no row or no column has nothing to read back.
+        return array.ndim == 2 and array.dtype == np.float64 and array.size > 0
 
     def write_channel(self, directory: Path, name: str, array: np.ndarray) -> None:
         directory.mkdir(parents=True, exist_ok=True)
@@ -298,7 +338,12 @@ class CsvFormat(Format):
         except Exception:
             return [homework]
         names = data.columns or []
-        candidates = [i for i, n in enumerate(names) if n.lower() in _CLOCK_COLUMNS]
+        # `rostopic echo -p` heads its clock `%time`; a ROS field is dotted.
+        candidates = [
+            i
+            for i, n in enumerate(names)
+            if n.lstrip("%# ").lower().rsplit(".", 1)[-1] in _CLOCK_COLUMNS
+        ]
         if not candidates:
             return [homework]
         i = candidates[0]
@@ -382,6 +427,7 @@ class Hdf5Format(Format):
     declaration splits into channels."""
 
     name = "hdf5"
+    _globs_array_file = True
     loader = Hdf5ArrayLoader
     extensions = HDF5_EXTENSIONS
     per_frame = False
@@ -412,9 +458,10 @@ class Hdf5Format(Format):
         )
 
     def clock(self, loader, spec: dict, label: str) -> np.ndarray:
-        clock = loader.read(spec["array"]).astype(
-            np.float64
-        ).ravel() * _array_clock_scale(spec, label)
+        clock = to_seconds(
+            np.asarray(loader.read(spec["array"])).ravel(),
+            _array_clock_scale(spec, label),
+        )
         if len(clock) != len(loader):
             raise ValueError(
                 f"{label}: clock '{spec['array']}' has {len(clock)} values for "
@@ -426,12 +473,11 @@ class Hdf5Format(Format):
         self, directory: Path, meta: dict, files: list[str] | None = None
     ) -> Facts:
         loader = self.open(directory, meta, files)
-        dataset = loader._dataset()
         decoded = meta.get("decode") == "video"
         facts = Facts(
             frames=len(loader),
             shape=list(loader.shape),
-            dtype="uint8" if decoded else str(dataset.dtype),
+            dtype="uint8" if decoded else str(loader.dtype),
         )
         spec = meta.get("key")
         if isinstance(spec, dict) and "array" in spec and len(loader):
@@ -491,6 +537,7 @@ class VideoFormat(Format):
     clock. Read-only: a re-encoded video would not read back unchanged."""
 
     name = "video"
+    _globs_array_file = True
     loader = VideoLoader
     extensions = VIDEO_EXTENSIONS
     per_frame = False

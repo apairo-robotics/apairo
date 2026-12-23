@@ -53,3 +53,55 @@ def test_derived_timestamps_match_source(tartan_seq):
         ds_derived.timestamps["voxel"],
         ds_source.timestamps["velodyne_0"],
     )
+
+
+def _borrowing_seq(root, names):
+    """camera (clock in its file names) and the channels in *names* ({name:
+    timestamps_from}); each channel holds five frames."""
+    from apairo.core.config import write_config
+
+    channels = {"camera": {"kind": "raw", "loader": "npys", "key": {"name": r"f(\d+)"}}}
+    for name, src in names.items():
+        channels[name] = {
+            "kind": "preprocess",
+            "loader": "npys",
+            "timestamps_from": src,
+        }
+    for name in ("camera", *names):
+        (root / name).mkdir()
+        for i in range(5):
+            np.save(
+                root / name / (f"f{i}.npy" if name == "camera" else f"{i}.npy"),
+                np.zeros(2),
+            )
+    write_config(root, {"version": 1, "channels": channels})
+
+
+def test_borrowed_clock_from_unloaded_key_source(tmp_path):
+    """Review 2026-12-09: a source whose clock is a `key:` need not be in keys."""
+    from apairo.dataset.raw import RawDataset
+
+    _borrowing_seq(tmp_path, {"masks": "camera"})
+    ds = RawDataset(tmp_path, keys=["masks"])
+    assert list(ds.timestamps) == ["masks"]
+    assert ds.timestamps["masks"].tolist() == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("derived", ["trav", "a_trav"])
+def test_borrowed_clock_chain_any_name_order(tmp_path, derived):
+    """Review 2026-12-09: a chain of borrowed clocks resolves whatever the names."""
+    from apairo.dataset.raw import RawDataset
+
+    _borrowing_seq(tmp_path, {"ground": "camera", derived: "ground"})
+    for keys in (None, [derived]):
+        ds = RawDataset(tmp_path, keys=keys)
+        assert ds.timestamps[derived].tolist() == [0, 1, 2, 3, 4]
+
+
+def test_borrowed_clock_cycle_errors(tmp_path):
+    """Review 2026-12-09: a timestamps_from cycle is an error, not a recursion."""
+    from apairo.dataset.raw import RawDataset
+
+    _borrowing_seq(tmp_path, {"a": "b", "b": "a"})
+    with pytest.raises(ValueError, match="cycle"):
+        RawDataset(tmp_path, keys=["a"])

@@ -5,13 +5,20 @@ import functools
 import os
 import tempfile
 import time
+import warnings
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import numpy as np
 import yaml
 
+from apairo.core.channel_files import (
+    channels_sharing,
+    incomplete_message,
+    is_incomplete,
+)
 from apairo.core.formats import find_format, format_names, formats
 
 CONFIG_DIR = ".apairo"
@@ -65,7 +72,10 @@ def _inside(root_dir: Path, name: str, *, label: str) -> Path:
 # loads on an older one. See docs/datasets/apairo-schema.md.
 SCHEMA_VERSION = 1
 
-_CHANNELS_TOP_FIELDS: frozenset[str] = frozenset({"version", "channels"})
+_DECLARATION_TOP_FIELDS: frozenset[str] = frozenset({"version", "channels"})
+# `removed`: channels taken out with `channel remove`, which a profiled dataset
+# would otherwise load again by default since its profile names them.
+_CHANNELS_TOP_FIELDS: frozenset[str] = _DECLARATION_TOP_FIELDS | {"removed"}
 _CHANNEL_FIELDS: frozenset[str] = frozenset(
     {
         "kind",
@@ -83,6 +93,7 @@ _CHANNEL_FIELDS: frozenset[str] = frozenset(
         "order",
         "latency",
         "recipe",
+        "frame_order",
     }
 )
 # What a channel field read by a format is for, in the message given when the
@@ -95,7 +106,7 @@ _CHANNEL_KINDS: frozenset[str] = frozenset({"raw", "preprocess"})
 # Machine provenance a declaration may not claim: these fields are written by
 # run_preprocess into .apairo/channels.yaml and record what apairo *did*, not
 # how to read the tree.
-_DECLARATION_REFUSED: frozenset[str] = frozenset({"sources", "recipe"})
+_DECLARATION_REFUSED: frozenset[str] = frozenset({"sources", "recipe", "frame_order"})
 # `source` is provenance: the stream the transform was read from (apairo_ros
 # records the TF topic).
 _TRANSFORM_FIELDS: frozenset[str] = frozenset(
@@ -184,6 +195,17 @@ def _reads(loader, name: str) -> bool:
     unknown loader is given the benefit of the doubt (reported elsewhere)."""
     fmt = find_format(loader)
     return fmt is None or name in fmt.fields
+
+
+def _array_file_found(storage_dir: Path, name: str, loader) -> bool:
+    """Would loading find *name*? A file of that name, or for a format that
+    takes a glob there, a pattern matching exactly one."""
+    if (storage_dir / name).is_file():
+        return True
+    fmt = find_format(loader)
+    if not (name and fmt is not None and fmt._globs_array_file):
+        return False
+    return len(list(storage_dir.glob(name))) == 1
 
 
 def _verify_format_fields(key: str, meta: dict, storage_dir: Path) -> list[str]:
@@ -312,16 +334,22 @@ def _verify_key_order(key: str, meta: dict, storage_dir: Path) -> list[str]:
                         f"'key.scale' or 'key.units' to combine more than two"
                     )
             if has_file:
-                if spec.get("scale") is not None:
-                    out.append(
-                        f"channel '{key}': 'key.scale' requires 'key.name', not 'key.file'"
-                    )
+                for field_ in ("scale", "units"):
+                    given = spec.get(field_)
+                    if given is not None and not (
+                        isinstance(given, list) and len(given) == 1
+                    ):
+                        out.append(
+                            f"channel '{key}': 'key.{field_}' with 'key.file' takes "
+                            f"one entry (the sidecar's unit), e.g. [ns]"
+                        )
                 if not (storage_dir / str(spec["file"])).is_file():
                     out.append(
                         f"channel '{key}': 'key.file' {spec['file']!r} not found in "
                         f"{storage_dir}"
                     )
-        if (storage_dir / "timestamps.txt").is_file():
+        reads_it = isinstance(spec, dict) and spec.get("file") == "timestamps.txt"
+        if (storage_dir / "timestamps.txt").is_file() and not reads_it:
             out.append(
                 f"channel '{key}': 'key' overrides the timestamps.txt present in "
                 f"{storage_dir}, which is ignored"
@@ -409,19 +437,36 @@ class ConfigError(ValueError):
     not YAML, or not the mapping of channel entries the schema describes."""
 
 
-def _load_config(root_dir: Path) -> dict:
-    """``.apairo/channels.yaml`` as written, for :func:`verify_config`, which
-    reports each problem itself. An empty file reads as ``{}``."""
-    path = _channels_path(root_dir)
+def _parse_yaml(path: Path):
+    """The YAML of a sidecar file, or a :class:`ConfigError` naming the file and,
+    when the parser knows it, the line."""
     try:
-        with open(path) as f:
-            data = yaml.safe_load(f)
+        with open(path, encoding="utf-8") as f:
+            return yaml.safe_load(f)
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f", line {mark.line + 1}" if mark is not None else ""
         raise ConfigError(
             f"{path} is not valid YAML{where}: {getattr(exc, 'problem', exc)}."
         ) from None
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path} is not readable as text: {exc}.") from None
+
+
+def _name_issues(channels: dict) -> list[str]:
+    """Channel names YAML did not read as strings (``0:``, ``on:``)."""
+    return [
+        f"channel name {name!r} is not a string; quote it"
+        for name in channels
+        if not isinstance(name, str)
+    ]
+
+
+def _load_config(root_dir: Path) -> dict:
+    """``.apairo/channels.yaml`` as written, for :func:`verify_config`, which
+    reports each problem itself. An empty file reads as ``{}``."""
+    path = _channels_path(root_dir)
+    data = _parse_yaml(path)
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -451,6 +496,8 @@ def read_config(root_dir: Path) -> dict:
             f"{path}: 'channels' must be a mapping of channel names to their "
             f"entries, not a {type(channels).__name__}."
         )
+    if wrong := _name_issues(channels):
+        raise ConfigError(f"{path}: {'; '.join(wrong)}.")
     for name, entry in channels.items():
         if not isinstance(entry, dict):
             raise ConfigError(
@@ -582,19 +629,35 @@ def read_declaration(path: str | Path) -> dict[str, dict]:
     it fails loud):
 
     * ``kind: preprocess`` is refused -- provenance belongs to ``.apairo``;
-    * ``sources`` / ``recipe`` are refused for the same reason.
+    * ``sources`` / ``recipe`` / ``frame_order`` are refused for the same
+      reason.
+
+    A declaration with no ``channels`` key and nothing unknown beside it (a bare
+    ``version: 1``) declares nothing (``{}``); it still marks its directory as a
+    sequence. With another key (``channel:``, or a channel written at the top
+    level) it is refused: the author meant to declare something.
 
     Unknown fields follow the schema's tolerant policy (ignored at load;
     surfaced by :func:`verify_declaration` / ``apairo status``).
     """
     path = Path(path)
-    with open(path) as f:
-        data = yaml.safe_load(f)
+    data = _parse_yaml(path)
+    if isinstance(data, dict) and "channels" not in data:
+        stray = [str(k) for k in data if k not in _DECLARATION_TOP_FIELDS]
+        if stray:
+            raise ValueError(
+                f"Declaration '{path}' has no 'channels' mapping, but {_quoted(stray)} "
+                f"at its top level, which would be ignored: channels are declared "
+                f"under 'channels:'."
+            )
+        data = {**data, "channels": {}}  # `version: 1` alone: a declaration of nothing
     if not isinstance(data, dict) or not isinstance(data.get("channels"), dict):
         raise ValueError(
             f"Declaration '{path}' must be a mapping with a 'channels' mapping "
             f"(the channels.yaml shape)."
         )
+    if wrong := _name_issues(data["channels"]):
+        raise ConfigError(f"Declaration '{path}': {'; '.join(wrong)}.")
     for key, meta in data["channels"].items():
         if not isinstance(meta, dict):
             raise ValueError(f"Declaration '{path}': channel '{key}' is not a mapping.")
@@ -651,13 +714,7 @@ def read_manifest(root_dir: str | Path) -> dict:
     path = _apairo_dir(Path(root_dir)) / DATASET_FILE
     if not path.exists():
         return {}
-    try:
-        with open(path) as f:
-            data = yaml.safe_load(f) or {}
-    except yaml.YAMLError as exc:
-        raise ConfigError(
-            f"{path} is not valid YAML: {getattr(exc, 'problem', exc)}."
-        ) from None
+    data = _parse_yaml(path) or {}
     if not isinstance(data, dict):
         raise ConfigError(
             f"{path} must be a mapping (class, name, sequences), not a "
@@ -690,6 +747,7 @@ def register_channel(
     sources: list[str] | None = None,
     frame: str | None = None,
     recipe: str | None = None,
+    frame_order: int | None = None,
 ) -> None:
     """Register a preprocessed channel in ``root_dir/.apairo/channels.yaml``.
 
@@ -698,7 +756,7 @@ def register_channel(
     site names the dataset type explicitly.
 
     Existing channels (raw or preprocessed) are preserved -- only ``key`` is
-    updated.
+    updated, and keeps the ``alias``, ``latency`` and ``frame`` it had.
 
     Args:
         root_dir: Dataset root directory.
@@ -712,6 +770,10 @@ def register_channel(
         recipe: Content hash of the producing preprocessor's declared config, so
             a later ``run_preprocess(..., reuse=True)`` can tell an identical
             recipe (skip) from a changed one (regenerate). Provenance only.
+        frame_order: Version of the frame-order rule its rows follow
+            (:data:`apairo.core.naming.FRAME_ORDER`), written by
+            ``run_preprocess``. Without it, loading warns when the source's
+            order has changed since.
     """
     root_dir = Path(root_dir)
     # Read existing config to preserve all other channels (raw + preprocessed).
@@ -722,6 +784,9 @@ def register_channel(
     )
 
     entry: dict = {"kind": "preprocess", "loader": loader}
+    # What the user said of the channel holds for its recomputed data too.
+    previous = config["channels"].get(key) or {}
+    entry |= {f: previous[f] for f in ("alias", "latency", "frame") if f in previous}
     if timestamps_from is not None:
         entry["timestamps_from"] = timestamps_from
     if sources:
@@ -730,6 +795,8 @@ def register_channel(
         entry["frame"] = frame
     if recipe is not None:
         entry["recipe"] = recipe
+    if frame_order is not None:
+        entry["frame_order"] = frame_order
 
     config["channels"][key] = entry
     write_config(root_dir, config)
@@ -891,7 +958,14 @@ def set_alias(
 
 
 @_locked
-def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) -> dict:
+def remove_channel(
+    root_dir: str | Path,
+    channel: str,
+    *,
+    data: bool = False,
+    deleted: list[Path] | None = None,
+    tombstone: bool = False,
+) -> dict:
     """Remove a channel's declaration from ``root_dir/.apairo/channels.yaml``.
 
     The inverse of :func:`register_channel` / :func:`register_raw_channel`: drops
@@ -912,7 +986,15 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
             disk. The raw/preprocessed files are gone for good. Note this deletes
             only ``root_dir/channel``; a *profiled* dataset stores data per
             sequence, so use :meth:`ProfiledDataset.remove_channel` (which
-            cascades across sequences) rather than this primitive there.
+            cascades across sequences) rather than this primitive there. A
+            channel stored in a directory of its own name elsewhere (a table of
+            a shared folder, ``directory: .`` with an ``array_file``) loses that
+            file only, never the folder.
+        deleted: When given, the paths actually deleted are appended to it, so
+            a caller can tell a purge that removed nothing.
+        tombstone: Also note the channel under ``removed`` in the file, for a
+            dataset whose profile would otherwise load it again by default.
+            Registering it, or ``init``, brings it back.
 
     Returns:
         The removed channel's metadata entry -- so a caller can tell whether it
@@ -952,37 +1034,98 @@ def remove_channel(root_dir: str | Path, channel: str, *, data: bool = False) ->
                 raise ValueError(
                     f"channel '{channel}': suffix {suffix!r} is not a plain name."
                 )
+        if (root_dir / channel).is_symlink() and (directory or channel) == channel:
+            raise ValueError(
+                f"Cannot delete the data of '{channel}': {root_dir / channel} is a "
+                f"symbolic link to {target}, which may be read elsewhere. Drop "
+                f"'{channel}' without --purge, then remove the link, or the data, "
+                f"yourself."
+            )
+        own_file = None
+        if directory and not suffix and directory != channel:
+            array_file = entry.get("array_file")
+            if array_file:
+                own_file = _inside(
+                    root_dir,
+                    str(Path(str(directory)) / str(array_file)),
+                    label=f"channel '{channel}' array_file",
+                )
+        sharing = channels_sharing(channels, channel, root_dir)
+        if sharing:
+            raise ValueError(
+                f"Cannot delete the data of '{channel}': its files are also "
+                f"the storage of {', '.join(sharing)}. Remove "
+                f"{'that channel' if len(sharing) == 1 else 'those channels'} "
+                f"first (`apairo channel remove <name> --purge`), or drop "
+                f"'{channel}' without --purge to keep the files."
+            )
     channels.pop(channel)
+    if tombstone:
+        config["removed"] = sorted({*config.get("removed", []), channel})
     write_config(root_dir, config)
     if data:
         import shutil
 
-        if directory and suffix:
+        if directory and not suffix and directory != channel:
+            # Not the channel's own folder: it may hold other channels. Only the
+            # stacked file the channel names is its own.
+            if own_file is not None and own_file.is_file():
+                own_file.unlink()
+                if deleted is not None:
+                    deleted.append(own_file)
+        elif directory and suffix:
             # A suffixed sub-channel shares its directory with another channel
             # (e.g. velodyne_0_intensity <- velodyne_0/*_intensity.npy) -- only
-            # its own files are removed, never the shared directory.
+            # the files the loader attributes to it are removed (not a sibling
+            # whose suffix merely ends the same way), never the directory.
             if target.is_dir():
+                from apairo.core.naming import frame_stem_is_valid
+
+                tail = f"_{suffix}"
                 for f in target.iterdir():
-                    if f.is_file() and f.stem.endswith(f"_{suffix}"):
+                    # <frame stem>_<suffix>: a frame stem holds no '_', so a
+                    # sibling variant (raw_intensity) is not this channel's.
+                    if (
+                        f.is_file()
+                        and f.stem.endswith(tail)
+                        and frame_stem_is_valid(f.stem[: -len(tail)])
+                    ):
                         f.unlink()
+                        if deleted is not None:
+                            deleted.append(f)
         elif target.is_dir() and target != root_dir.resolve():
             shutil.rmtree(target)
+            if deleted is not None:
+                deleted.append(target)
     return entry
 
 
 def channel_dependents(channels: dict, channel: str) -> list[str]:
     """Channels that reference *channel* -- borrowing its clock
-    (``timestamps_from``) or naming it as a derivation ``source``.
+    (``timestamps_from``), naming it as a derivation ``source``, or storing
+    its suffixed files in its directory.
 
     Removing *channel* leaves these dangling (``verify_config`` would flag them),
     so callers can warn first. Takes the ``channels`` mapping (not a path) so a
     root-aware caller can reuse a single read."""
+    own = channels.get(channel)
+    own = own if isinstance(own, dict) else {}
+    own_dir = own.get("directory") or channel
     out = []
     for name, meta in channels.items():
         if name == channel or not isinstance(meta, dict):
             continue
-        if meta.get("timestamps_from") == channel or channel in (
-            meta.get("sources") or []
+        # A suffixed sub-channel lives in its base channel's directory: purging
+        # the base would take its files too.
+        shares = (
+            not own.get("suffix")
+            and meta.get("suffix")
+            and meta.get("directory") == own_dir
+        )
+        if (
+            meta.get("timestamps_from") == channel
+            or channel in (meta.get("sources") or [])
+            or shares
         ):
             out.append(name)
     return out
@@ -1155,24 +1298,36 @@ def read_calibration(root_dir: str | Path) -> Calibration:
     out = Calibration()
     if not path.exists():
         return out
-    try:
-        with open(path) as f:
-            data = yaml.safe_load(f) or {}
-    except yaml.YAMLError as exc:
-        raise ConfigError(
-            f"{path} is not valid YAML: {getattr(exc, 'problem', exc)}."
-        ) from None
+    data = _parse_yaml(path) or {}
     if not isinstance(data, dict):
         raise ConfigError(f"{path} must be a mapping, not a {type(data).__name__}.")
     # A malformed entry is skipped, here and below: verify_calibration
     # (`apairo check`) reports it, and the rest of the rig stays usable.
     transforms = data.get("transforms")
+    named: dict[str, str] = {}  # edge -> the entry that gave it
     for key, entry in (transforms if isinstance(transforms, dict) else {}).items():
         if isinstance(entry, dict) and "matrix" not in entry:
             continue
         matrix = entry["matrix"] if isinstance(entry, dict) else entry
         if _is_4x4(matrix):
-            out[str(key)] = np.asarray(matrix, dtype=np.float64)
+            # The entry's own parent/child fields name the edge; the key only
+            # does for a bare matrix or an entry without them.
+            if (
+                isinstance(entry, dict)
+                and isinstance(entry.get("parent"), str)
+                and isinstance(entry.get("child"), str)
+            ):
+                edge = f"{entry['parent']}_to_{entry['child']}"
+            else:
+                edge = str(key)
+            if edge in named:
+                warnings.warn(
+                    f"{path}: entries '{named[edge]}' and '{key}' both give edge "
+                    f"'{edge}'; '{key}' is used. Keep one entry per parent/child.",
+                    stacklevel=2,
+                )
+            named[edge] = str(key)
+            out[edge] = np.asarray(matrix, dtype=np.float64)
     cameras = data.get("cameras")
     for name, entry in (cameras if isinstance(cameras, dict) else {}).items():
         if not isinstance(entry, dict) or not _is_shape(entry.get("K"), (3, 3)):
@@ -1220,7 +1375,7 @@ def register_static_transform(
     path = root_dir / CONFIG_DIR / CALIBRATION_FILE
     data: dict = {}
     if path.exists():
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     transforms = data.get("transforms") or {}
     transforms[f"{parent}_to_{child}"] = {
@@ -1270,7 +1425,7 @@ def register_intrinsics(
     path = root_dir / CONFIG_DIR / CALIBRATION_FILE
     data: dict = {}
     if path.exists():
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     entry: dict = {
         "K": np.asarray(K, dtype=float).tolist(),
@@ -1293,7 +1448,7 @@ def register_intrinsics(
     _write_yaml(path, data)
 
 
-def verify_config(root_dir: str | Path) -> list[str]:
+def verify_config(root_dir: str | Path, declared: Iterable[str] = ()) -> list[str]:
     """Check ``.apairo/channels.yaml`` for inconsistencies.
 
     Returns a list of human-readable issue strings.  An empty list means the
@@ -1307,12 +1462,16 @@ def verify_config(root_dir: str | Path) -> list[str]:
     * Every ``loader`` value is a known loader type.
     * Every ``timestamps_from`` reference names an existing channel.
     * Every ``sources`` entry names an existing channel.
+    * No directory holds the output of an unfinished ``run_preprocess``.
     * A field the schema dropped (``has_timestamps``) is reported once, as
       deprecated, rather than as an unknown field on every channel.
 
     Args:
         root_dir: Dataset root (or sequence) directory that contains
             ``.apairo/channels.yaml``.
+        declared: Channel names the registry does not list but loading
+            provides (declared in a declaration file); with the aliases of
+            the registry, they are valid ``sources`` / ``timestamps_from``.
 
     Returns:
         List of issue strings.  Empty list -> config is consistent.
@@ -1353,6 +1512,12 @@ def verify_config(root_dir: str | Path) -> list[str]:
                 f"({', '.join(holders)}) is deprecated -- {why}; delete those lines"
             )
 
+    known = set(channels) | set(declared)
+    known |= {
+        m["alias"]
+        for m in channels.values()
+        if isinstance(m, dict) and isinstance(m.get("alias"), str)
+    }
     for key, meta in channels.items():
         if not isinstance(meta, dict):
             issues.append(f"Channel '{key}': entry is not a mapping")
@@ -1392,7 +1557,7 @@ def verify_config(root_dir: str | Path) -> list[str]:
 
         array_file = meta.get("array_file")
         if array_file is not None and _reads(loader, "array_file"):
-            if not (storage_dir / str(array_file)).is_file():
+            if not _array_file_found(storage_dir, str(array_file), loader):
                 issues.append(
                     f"Channel '{key}': array_file '{array_file}' not found in "
                     f"{storage_dir}"
@@ -1427,17 +1592,21 @@ def verify_config(root_dir: str | Path) -> list[str]:
         issues += _verify_key_order(key, meta, storage_dir)
 
         ts_from = meta.get("timestamps_from")
-        if ts_from and ts_from not in channels:
+        if ts_from and ts_from not in known:
             issues.append(
                 f"Channel '{key}': timestamps_from='{ts_from}' "
                 f"is not declared in channels"
             )
 
         for src in meta.get("sources", []):
-            if src not in channels:
+            if src not in known:
                 issues.append(
                     f"Channel '{key}': source '{src}' is not declared in channels"
                 )
+
+    for d in sorted(root_dir.iterdir()):  # registered or not
+        if is_incomplete(d):
+            issues.append(f"Channel '{d.name}': {incomplete_message(d)}")
 
     # Aliases must be unique and must not shadow a real channel directory.
     seen_alias: dict[str, str] = {}
@@ -1473,7 +1642,7 @@ def verify_declaration(
     if not path.is_file():
         return []
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
     except Exception as exc:
         return [f"{path.name}: cannot parse: {exc}"]
@@ -1486,7 +1655,7 @@ def verify_declaration(
         issues.append(
             f"{path.name}: unknown version {version!r} (expected {SCHEMA_VERSION})"
         )
-    issues += _unknown(data, _CHANNELS_TOP_FIELDS, path.name)
+    issues += _unknown(data, _DECLARATION_TOP_FIELDS, path.name)
 
     channels = data.get("channels")
     if not isinstance(channels, dict):
@@ -1497,7 +1666,10 @@ def verify_declaration(
     if root_dir is not None and config_exists(Path(root_dir)):
         found = read_config(Path(root_dir)).get("channels", {})
         registered = {k: v for k, v in found.items() if isinstance(v, dict)}
+    issues += [f"{path.name}: {i}" for i in _name_issues(channels)]
     for key, meta in channels.items():
+        if not isinstance(key, str):
+            continue
         if not isinstance(meta, dict):
             issues.append(f"{path.name}: channel '{key}': entry is not a mapping")
             continue
@@ -1547,7 +1719,7 @@ def verify_manifest(root_dir: str | Path) -> list[str]:
     if not path.exists():
         return []
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             manifest = yaml.safe_load(f) or {}
     except Exception as exc:
         return [f"Cannot parse dataset.yaml: {exc}"]
@@ -1561,6 +1733,31 @@ def verify_manifest(root_dir: str | Path) -> list[str]:
             f"dataset.yaml: unknown version {version!r} (expected {SCHEMA_VERSION})"
         )
     issues += _unknown(manifest, _MANIFEST_FIELDS, "dataset.yaml")
+
+    listed = manifest.get("sequences")
+    if listed:
+        if not isinstance(listed, list) or not all(isinstance(s, str) for s in listed):
+            issues.append(
+                f"dataset.yaml: 'sequences' must be a list of directory names, "
+                f"got {listed!r} (quote names such as '00000': YAML reads 00000 "
+                f"as a number)"
+            )
+        else:
+            from apairo.dataset.raw.dataset import sequence_dirs
+
+            base = Path(root_dir)
+            for name in listed:
+                if not (base / name).is_dir():
+                    issues.append(
+                        f"dataset.yaml: sequence '{name}' is listed but is not a "
+                        f"directory of the root"
+                    )
+            issues += [
+                f"dataset.yaml: sequence '{d.name}' is on disk but not listed in "
+                f"'sequences', so not loaded (run `apairo init` to add it)"
+                for d in sequence_dirs(base)[0]
+                if d.name not in listed
+            ]
     return issues
 
 
@@ -1576,7 +1773,7 @@ def verify_calibration(root_dir: str | Path) -> list[str]:
     if not path.exists():
         return []
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     except Exception as exc:
         return [f"Cannot parse calibration.yaml: {exc}"]
@@ -1601,12 +1798,26 @@ def verify_calibration(root_dir: str | Path) -> list[str]:
         if not isinstance(entry, dict):
             if not _is_4x4(entry):
                 issues.append(f"transform '{name}': not a 4x4 matrix")
+            elif "_to_" not in str(name):
+                issues.append(
+                    f"transform '{name}': a bare matrix is named "
+                    f"'<parent>_to_<child>' (T_parent_from_child) -- rename it or "
+                    f"write it with 'parent'/'child' fields."
+                )
             continue
         for required in ("parent", "child", "matrix"):
             if required not in entry:
                 issues.append(f"transform '{name}': missing '{required}'")
         if "matrix" in entry and not _is_4x4(entry["matrix"]):
             issues.append(f"transform '{name}': 'matrix' is not 4x4")
+        if isinstance(entry.get("parent"), str) and isinstance(entry.get("child"), str):
+            edge = f"{entry['parent']}_to_{entry['child']}"
+            if name != edge:
+                issues.append(
+                    f"transform '{name}': named differently from its fields "
+                    f"(parent '{entry['parent']}', child '{entry['child']}'); the "
+                    f"fields are read, as '{edge}' -- rename the entry to '{edge}'."
+                )
         issues += _unknown(entry, _CALIBRATION_TRANSFORM_FIELDS, f"transform '{name}'")
 
     cameras = data.get("cameras") or {}

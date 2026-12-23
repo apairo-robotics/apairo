@@ -274,16 +274,17 @@ issues      none
 
 Sequences in a generic root carry their **own** `.apairo/channels.yaml`, so they
 need not all hold the same channels (e.g. one `eval` sequence with extra
-ground-truth labels). The root summary makes this legible: channels present in
-**every** sequence are the `raw`/`preprocess` union, and any channel present in
-only a **subset** is listed under `exceptional` with its coverage and the
-sequences that have it. A homogeneous root shows no `exceptional` line.
+ground-truth labels). The root summary makes this legible: the `raw` and
+`preprocess` lines list the **union** of the channels over all sequences, and any
+channel present in only a **subset** is also listed under `exceptional` with its
+coverage and the sequences that have it. (The intersection, the channels every
+sequence has, is the `common` field of `--json`.) A homogeneous root shows no `exceptional` line.
 
 ```
 RawDataset - my_dataset   (root, 3 sequences)
 ----------------------------------------------------
 sequences   eval, seq_a, seq_b
-raw         imu (npy), lidar (npys)
+raw         imu (npy), lidar (npys), trav (npys)
 preprocess  -
 exceptional trav (npys)  1/3  [eval]
 events      32
@@ -506,8 +507,10 @@ covers:
   timestamp per frame, a timestamp that is not a number;
 - the optional `dataset.yaml` manifest, `calibration.yaml` and `views.yaml`.
 
-Validation is tolerant -- an unknown field is reported as a warning, not a hard
-error.
+An unknown field does not stop loading: `RawDataset` ignores it. `check` still
+reports it as an issue (`unknown field 'x' (ignored -- not in the version 1
+schema)`) and exits with status 1, so a `check` run in CI fails on a field added
+by another tool.
 
 ---
 
@@ -528,8 +531,16 @@ apairo export /data/barakuda /data/barakuda_lidar --keys lidar pose --sequences 
 |---|---|
 | `--keys CHANNEL ...` | Channels to include (default: all) |
 | `--sequences ID ...` | Sequence ids to include (default: all) |
-| `--overwrite` | Replace a non-empty destination |
+| `--overwrite` | Replace a previous export at the destination |
 | `--link` | Hardlink data files on the same filesystem (near-free; falls back to copy) |
+
+`--overwrite` deletes nothing but an export: a directory `apairo export` did not
+write is refused, and so is an export to which a file, a sequence or a channel was
+added since. An export made by apairo 0.11.0 or older is not recognised: delete it
+yourself.
+
+The destination is cleared only once the export can no longer be refused, and
+never when the source reads data in it, through a symbolic link for instance.
 
 ---
 

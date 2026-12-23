@@ -14,7 +14,9 @@ class BINLoader(AbstractLoader):
             self.files = list(files)
         else:
             self.files = frame_order(
-                f for f in os.listdir(directory) if f.endswith(".bin")
+                f
+                for f in os.listdir(directory)
+                if f.endswith(".bin") and not f.startswith(".")
             )
         self.directory = directory
         self._shape = (4,)  # (x, y, z, intensity)

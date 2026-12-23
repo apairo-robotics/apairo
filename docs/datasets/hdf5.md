@@ -113,7 +113,9 @@ reads such a value as a channel of frames, decoded on access:
 
 Frame `i` is the video's `i`-th frame, `(H, W, 3)` uint8 RGB, and the clock is
 REASSEMBLE's own, one stamp per frame. Reading frames in order decodes each
-once; a jump decodes from the nearest keyframe before it. On the camera clock,
+once; a jump decodes from the nearest keyframe before it (an H.264 video encoded
+with intra refresh has only its first: a jump decodes from the start). On the
+camera clock,
 every frame gets the force, joints and pose of its instant:
 
 ```python
@@ -129,6 +131,10 @@ frames = demo.synchronize(
 )
 frames[200].data["hand"].shape                    # (480, 640, 3)
 ```
+
+The `pose` columns are stored `x y z qw qx qy qz`. Reorder columns 3 to 6 to
+`[4, 5, 6, 3]` (`qx qy qz qw`) before converting to a rotation with a
+convention that expects the scalar last.
 
 A video stored as a file of its own (`.mp4`, `.mkv`, ...) is the `video`
 format: a channel directory holding one video file, detected like any other,

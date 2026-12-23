@@ -43,10 +43,16 @@ out:
 | Training-only steps (augmentations) | Their class sets `inference = False` |
 | `cache()` and `repeat()` | They change speed or epoch length, not values |
 
+A `repeat()` followed by a `filter` or a `join` stays on the view of the data it
+was built on: those pick or pair frames by position, repeated ones included.
+`on()` drops it like the others.
+
 Frame filters (`filter`, `filter_sequences`, `filter_split`) are kept, so a
-validation split stays a validation split. The view is a snapshot: steps
-added to `train` afterwards do not reach it, and `train` itself is not
-modified.
+validation split stays a validation split. An output that no sample would
+hold is refused: a channel dropped with `keep=False`, or published before a
+`concat`, which keeps the channels its datasets list in `keys`. The view is
+a snapshot: steps added to `train` afterwards do not reach it, and `train`
+itself is not modified.
 
 ### Pruning by dependency
 
@@ -109,6 +115,7 @@ flags are the points to check before deploying:
 | non-causal | A `synchronize` strategy needs a later event: `"next"`, `"nearest"`, an interpolator. Online, it adds latency. |
 | opaque | A sample-level step declares no channels: everything before it is kept. |
 | keeps state | The step depends on read order (`AccumulateFrames`): it behaves differently on a stream. |
+| not read by the chain | `synchronize` gave a `method` or `tolerance` to channels the outputs do not need. `on()` ignores them, so an unread channel no longer drops frames. |
 | reference resolved | `synchronize(reference=None)` picked the lowest-rate channel. The name is fixed, so another source uses the same clock. |
 | joins a second source | A `join()` brings a dataset that must also be available online. |
 | built directly | A view was built with its class rather than a dataset method: what is upstream of it is not inspected. |
@@ -126,6 +133,15 @@ the steps registered on the original source are registered on the new one.
 Frame filters, caches and repeats are dropped, since they selected or
 repeated frames of the original data.
 
+`synchronize` is replayed on the channels the chain needs only
+(`channels_needed()`), as a live source subscribed to them would see. A
+channel the chain does not read is not loaded and never drops a frame: its
+`method` and `tolerance` are ignored, and the summary names such channels
+(`⚠ synchronize: cam, pose -- not read by the chain: .on() ignores their
+method/tolerance`). A recording that holds more channels than needed then
+gives the frames of that live source, which may be more than the training
+view had.
+
 ```python
 other = RawDataset(other_root, keys=["lidar", "pose"])
 predictions = deployed.on(other)
@@ -134,7 +150,10 @@ deployed.chain.channels_needed()   # ['lidar', 'pose']: what a source must provi
 
 The source must provide those channels under the same names. A chain with
 several sources (`join` with a second dataset, `concat`) cannot be replayed
-as a whole: run each branch on its own source.
+as a whole: run each branch on its own source. Neither can a `concat` of
+variants of one dataset, with different steps. A `concat` of parts of one
+dataset can (`ds.filter(a).concat(ds.filter(b))`): without the filters, the
+parts are one chain, and the new recording is given once.
 
 Replaying a recording through the deployed chain and comparing with the
 training-time outputs is the parity test for a deployment: the same frames,
@@ -154,22 +173,26 @@ predictions = chain.on(source)
 
 The file is a JSON declaration, not a pickle: for each step, the import path
 of its class and the values that rebuild it. Loading imports those classes
-and sets those values. It never runs code stored in the file, and it only
-imports from apairo, its satellites, and the packages listed in `trusted=`:
-each name must be a class or a function defined in one of them, and each
-operation one of the dataset methods a chain records.
+and sets those values. It only imports from apairo, its satellites, and the
+packages listed in `trusted=`: each name must be a public class or a
+function defined at module level in one of them (no method, and no
+`_private` name outside the step libraries `apairo_transform` and
+`apairo_preprocess`), and each operation one of the dataset methods a chain records. The
+file never builds a dataset or a view: the data comes from `.on(source)`.
+The package versions it records are read from the installed metadata;
+loading never imports a name the file lists.
 
-A chain file still decides which trusted classes are built, and with which
-arguments. Load a chain as you would load a configuration file: from a
-source you know.
+A chain file still decides which trusted classes are built, with which
+arguments, and the steps it declares run on your data. Load a chain as you
+would run a script: from a source you trust.
 
 A step must be declarable:
 
 - functions defined at module level (not lambdas or closures), and
   `functools.partial` of them;
 - instances of classes defined at module level, rebuilt from their
-  attributes (numbers, strings, lists, dicts, numpy arrays, other
-  declarable objects);
+  attributes (numbers, strings, lists, dicts, numpy arrays of numbers,
+  strings or dates, other declarable objects);
 - an object holding something else, such as model weights, defines
   `get_config()`, and is rebuilt as `cls(**get_config())`:
 

@@ -66,3 +66,20 @@ def test_a_cache_without_sequence_ids_follows_the_base_contract():
     assert cached.frame_info(0).sequence is None
     with pytest.raises(AttributeError, match="no frame_sequence_ids"):
         cached.filter_sequences(["x"])
+
+
+def test_a_root_error_keeps_its_type_and_only_advises_on_detection(tmp_path):
+    """Review 2026-12-09, relecture: no rebuilt exception, no advice for keys=."""
+    from apairo.dataset.raw import RawDataset
+
+    for s in ("s0", "s1"):
+        (tmp_path / s / "a").mkdir(parents=True)
+        np.save(tmp_path / s / "a" / "000000.npy", np.zeros(2))
+        (tmp_path / s / "a" / "timestamps.txt").write_text("0.0\n1.0\n")
+    with pytest.raises(KeyError) as err:
+        RawDataset(tmp_path, keys=["lidr"])
+    assert not getattr(err.value, "__notes__", None)
+    (tmp_path / "s1" / "a" / "timestamps.txt").write_bytes(b"0.0\n\xe9\n")
+    with pytest.raises((UnicodeDecodeError, ValueError)) as err2:
+        RawDataset(tmp_path)
+    assert not isinstance(err2.value, TypeError)

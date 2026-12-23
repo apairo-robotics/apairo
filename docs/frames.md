@@ -42,8 +42,9 @@ channels:
     frame: lidar          # the data in this channel lives in the `lidar` frame
 ```
 
-Set it with `register_raw_channel(..., frame="lidar")` /
-`register_channel(..., frame=...)`. `apairo status` shows a `frame` column when
+Set it with the module functions `apairo.register_raw_channel(..., frame="lidar")` /
+`apairo.register_channel(..., frame=...)` (the class forms
+`RawDataset.register_raw_channel` and `register_channel` do not take `frame=`). `apairo status` shows a `frame` column when
 any channel declares one (and carries it in `--json`).
 
 ### Static transforms — extrinsics

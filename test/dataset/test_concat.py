@@ -117,3 +117,27 @@ def test_key_intersection_projected_in_load():
     sample = cd[0]
     assert set(sample.data.keys()) == {"lidar", "labels"}
     assert "extra" not in sample.data
+
+
+def test_concat_refuses_datasets_with_no_common_channel():
+    """Review 2026-12-09: an empty intersection was accepted (keys == [])."""
+    from apairo.core.utils.exceptions import KeysEmptyError
+
+    with pytest.raises(KeysEmptyError, match="share no channel"):
+        ConcatDataset([_make_mock_dataset(2, "imu"), _make_mock_dataset(2, "lidar")])
+
+
+def test_concat_refuses_asynchronous_datasets_with_different_channels():
+    """Review 2026-12-09: the events of unshared channels became empty samples."""
+    a = _make_mock_dataset(2, "imu")
+    a.keys = ["imu", "lidar"]
+    with pytest.raises(ValueError, match="same keys"):
+        ConcatDataset([a, _make_mock_dataset(2, "imu")])
+
+
+def test_concat_of_asynchronous_datasets_does_not_load_one_channel():
+    """Review 2026-12-09: load(key, idx) mixed event and channel-rank indices."""
+    cd = ConcatDataset([_make_mock_dataset(2), _make_mock_dataset(2)])
+    assert not cd._reads_channel("imu")
+    with pytest.raises(AttributeError, match="asynchronous"):
+        cd.load("imu", 1)

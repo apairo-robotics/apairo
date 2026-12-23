@@ -86,7 +86,7 @@ def test_subclass_without_call_or_process_stays_abstract():
 
 def test_transform_runs_frame_preprocessor_lazily(tartan_seq):
     ds = TartanKittiDataset(tartan_seq, keys=["velodyne_0"])
-    preview = ds.transform(_Double())
+    preview = ds.transform(_Double(), in_place=False)
 
     s = preview[2]
     np.testing.assert_array_equal(np.asarray(s.data["doubled"]), np.full((5, 4), 4))
@@ -96,14 +96,16 @@ def test_transform_runs_frame_preprocessor_lazily(tartan_seq):
 
 def test_transform_preprocessor_output_override(tartan_seq):
     ds = TartanKittiDataset(tartan_seq, keys=["velodyne_0"])
-    s = ds.transform(_Double(), output="alt")[1]
+    s = ds.transform(_Double(), output="alt", in_place=False)[1]
     assert "alt" in s.data and "doubled" not in s.data
 
 
 def test_transform_preprocessor_keep_false_drops_channel(tartan_seq):
     ds = TartanKittiDataset(tartan_seq, keys=["velodyne_0"])
-    ds.transform(_Double(), keep=False)
-    ds.transform(lambda s: s)  # a later step would still see it; final sample not
+    ds = ds.transform(_Double(), keep=False, in_place=False)
+    ds = ds.transform(
+        lambda s: s, in_place=False
+    )  # a later step would still see it; final sample not
     assert "doubled" not in ds[0].data
 
 
@@ -115,7 +117,9 @@ def test_transform_preprocessor_missing_input_raises(tartan_seq):
         return sample
 
     ds = TartanKittiDataset(tartan_seq, keys=["velodyne_0"])
-    ds.transform(drop_velodyne).transform(_Double())
+    ds = ds.transform(drop_velodyne, in_place=False).transform(
+        _Double(), in_place=False
+    )
     with pytest.raises(KeyError, match="velodyne_0"):
         ds[0]
 
@@ -123,19 +127,19 @@ def test_transform_preprocessor_missing_input_raises(tartan_seq):
 def test_transform_rejects_sequence_preprocessor(tartan_seq):
     ds = TartanKittiDataset(tartan_seq, keys=["velodyne_0"])
     with pytest.raises(TypeError, match="run_preprocess"):
-        ds.transform(_Stack())
+        ds = ds.transform(_Stack(), in_place=False)
 
 
 def test_transform_rejects_preprocessor_class(tartan_seq):
     ds = TartanKittiDataset(tartan_seq, keys=["velodyne_0"])
     with pytest.raises(TypeError, match="_Double\\(\\)"):
-        ds.transform(_Double)
+        ds = ds.transform(_Double, in_place=False)
 
 
 def test_same_instance_previews_then_materializes(tartan_seq):
     p = _Double()
     ds = TartanKittiDataset(tartan_seq, keys=["velodyne_0"])
-    lazy = ds.transform(p)[3].data["doubled"]
+    lazy = ds.transform(p, in_place=False)[3].data["doubled"]
 
     TartanKittiDataset.run_preprocess(p, tartan_seq)
     persisted = TartanKittiDataset(tartan_seq, keys=["doubled"])[3].data["doubled"]
@@ -251,7 +255,7 @@ def test_multi_output_overwrite_check_covers_every_key(tartan_seq):
 
 def test_transform_multi_output_publishes_every_key(tartan_seq):
     ds = TartanKittiDataset(tartan_seq, keys=["velodyne_0"])
-    s = ds.transform(_Split())[1]
+    s = ds.transform(_Split(), in_place=False)[1]
     np.testing.assert_array_equal(
         np.asarray(s.data["halved"]), np.asarray(s.data["velodyne_0"]) / 2
     )
@@ -262,11 +266,11 @@ def test_transform_multi_output_publishes_every_key(tartan_seq):
 def test_transform_multi_output_rejects_output_override(tartan_seq):
     ds = TartanKittiDataset(tartan_seq, keys=["velodyne_0"])
     with pytest.raises(TypeError, match="output_keys"):
-        ds.transform(_Split(), output="alt")
+        ds = ds.transform(_Split(), output="alt", in_place=False)
 
 
 def test_transform_multi_output_keep_false_drops_every_key(tartan_seq):
     ds = TartanKittiDataset(tartan_seq, keys=["velodyne_0"])
-    ds.transform(_Split(), keep=False)
+    ds = ds.transform(_Split(), keep=False, in_place=False)
     s = ds[0]
     assert "halved" not in s.data and "negated" not in s.data

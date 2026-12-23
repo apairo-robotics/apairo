@@ -104,7 +104,7 @@ def test_rellis_sequences(rellis_root):
 
 def test_rellis_chaining(rellis_root):
     ds = Rellis3DDataset(rellis_root, keys=["lidar", "labels"])
-    view = ds.transform("lidar", lambda pts: pts[pts[:, 0] > 0]).filter(
+    view = ds.transform("lidar", lambda pts: pts[pts[:, 0] > 0], in_place=False).filter(
         "labels", lambda lbl: len(np.unique(lbl)) > 3
     )
     assert 0 < len(view) <= 10
@@ -315,7 +315,7 @@ def test_tartan_synchronize_chain_shuffled_access(tartan_seq):
     ds = TartanKittiDataset(tartan_seq, keys=TARTAN_KEYS)
     view = ds.synchronize(
         reference="velodyne_0", method="nearest", tolerance=0.15
-    ).transform("velodyne_0", lambda pts: pts[pts[:, 2] > -1.0])
+    ).transform("velodyne_0", lambda pts: pts[pts[:, 2] > -1.0], in_place=False)
     assert len(view) == 8
     for i in np.random.permutation(len(view)):
         sample = view[int(i)]

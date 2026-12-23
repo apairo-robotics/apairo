@@ -82,7 +82,9 @@ def sample_ds():
 
 
 def test_transform_sample_level_applied(sample_ds):
-    sample_ds.transform(lambda s: Sample(data={k: v * 2 for k, v in s.data.items()}))
+    sample_ds = sample_ds.transform(
+        lambda s: Sample(data={k: v * 2 for k, v in s.data.items()}), in_place=False
+    )
     sample = sample_ds[0]
     np.testing.assert_array_equal(
         sample.data["lidar"], np.array([[2.0, 4.0], [6.0, 8.0]])
@@ -92,8 +94,12 @@ def test_transform_sample_level_applied(sample_ds):
 
 def test_transform_pipeline_order(sample_ds):
     log = []
-    sample_ds.transform(lambda s: (log.append("first"), s)[1])
-    sample_ds.transform(lambda s: (log.append("second"), s)[1])
+    sample_ds = sample_ds.transform(
+        lambda s: (log.append("first"), s)[1], in_place=False
+    )
+    sample_ds = sample_ds.transform(
+        lambda s: (log.append("second"), s)[1], in_place=False
+    )
     sample_ds[0]
     assert log == ["first", "second"]
 
@@ -101,15 +107,19 @@ def test_transform_pipeline_order(sample_ds):
 def test_transform_per_channel_and_sample_level_interleave(sample_ds):
     """Per-channel and sample-level steps run in registration order."""
     log = []
-    sample_ds.transform("lidar", lambda arr: (log.append("channel"), arr)[1])
-    sample_ds.transform(lambda s: (log.append("sample"), s)[1])
+    sample_ds = sample_ds.transform(
+        "lidar", lambda arr: (log.append("channel"), arr)[1], in_place=False
+    )
+    sample_ds = sample_ds.transform(
+        lambda s: (log.append("sample"), s)[1], in_place=False
+    )
     sample_ds[0]
     assert log == ["channel", "sample"]
 
 
 def test_transform_chaining_returns_self(sample_ds):
-    assert sample_ds.transform(lambda s: s) is sample_ds
-    assert sample_ds.transform("lidar", lambda x: x) is sample_ds
+    assert sample_ds.transform(lambda s: s, in_place=True) is sample_ds
+    assert sample_ds.transform("lidar", lambda x: x, in_place=True) is sample_ds
 
 
 def test_transform_in_place_false_leaves_base_untouched(sample_ds):
@@ -131,7 +141,9 @@ def test_transform_in_place_false_branches_are_independent(sample_ds):
 
 
 def test_transform_branch_inherits_existing_pipeline(sample_ds):
-    sample_ds.transform("lidar", lambda x: x + 1)  # registered before branching
+    sample_ds = sample_ds.transform(
+        "lidar", lambda x: x + 1, in_place=False
+    )  # registered before branching
     branch = sample_ds.transform("lidar", lambda x: x * 2, in_place=False)
     np.testing.assert_array_equal(
         branch[0].data["lidar"], np.array([[4.0, 6.0], [8.0, 10.0]])
@@ -159,7 +171,7 @@ def test_transformed_dataset_pickles(sample_ds):
     transformed dataset survives pickling (spawn-based DataLoader workers)."""
     import pickle
 
-    sample_ds.transform("lidar", _double)
+    sample_ds = sample_ds.transform("lidar", _double, in_place=False)
     clone = pickle.loads(pickle.dumps(sample_ds))
     np.testing.assert_array_equal(
         clone[0].data["lidar"], np.array([[2.0, 4.0], [6.0, 8.0]])
@@ -168,12 +180,14 @@ def test_transformed_dataset_pickles(sample_ds):
 
 def test_transform_reversed_args_raises(sample_ds):
     with pytest.raises(TypeError, match="reversed"):
-        sample_ds.transform(lambda x: x, "lidar")  # (fn, key) instead of (key, fn)
+        sample_ds = sample_ds.transform(
+            lambda x: x, "lidar", in_place=False
+        )  # (fn, key) instead of (key, fn)
 
 
 def test_transform_key_without_fn_raises(sample_ds):
     with pytest.raises(TypeError, match="callable"):
-        sample_ds.transform("lidar")  # forgot the function
+        sample_ds = sample_ds.transform("lidar", in_place=False)  # forgot the function
 
 
 def test_transform_multi_channel_sync(sample_ds):
@@ -182,14 +196,16 @@ def test_transform_multi_channel_sync(sample_ds):
         s.data["labels"] = s.data["labels"][:1]
         return s
 
-    sample_ds.transform(keep_first_row)
+    sample_ds = sample_ds.transform(keep_first_row, in_place=False)
     sample = sample_ds[0]
     assert sample.data["lidar"].shape == (1, 2)
     assert sample.data["labels"].shape == (1,)
 
 
 def test_transform_output_publishes_new_channel(sample_ds):
-    sample_ds.transform("lidar", lambda x: x * 0, output="lidar_zeros")
+    sample_ds = sample_ds.transform(
+        "lidar", lambda x: x * 0, output="lidar_zeros", in_place=False
+    )
     sample = sample_ds[0]
     assert "lidar_zeros" in sample.data
     assert "lidar" in sample.data
@@ -200,7 +216,9 @@ def test_transform_output_publishes_new_channel(sample_ds):
 
 
 def test_transform_keep_false_drops_channel(sample_ds):
-    sample_ds.transform("lidar", lambda x: x, output="_tmp", keep=False)
+    sample_ds = sample_ds.transform(
+        "lidar", lambda x: x, output="_tmp", keep=False, in_place=False
+    )
     sample = sample_ds[0]
     assert "_tmp" not in sample.data
     assert "lidar" in sample.data
@@ -208,9 +226,15 @@ def test_transform_keep_false_drops_channel(sample_ds):
 
 def test_transform_published_channel_available_to_next_step(sample_ds):
     """A published channel is visible to subsequent pipeline steps."""
-    sample_ds.transform("lidar", lambda x: x[:1], output="lidar_f")
-    sample_ds.transform("labels", lambda x: x[:1], output="labels_f")
-    sample_ds.transform(lambda s: s)  # reads both lidar_f and labels_f if needed
+    sample_ds = sample_ds.transform(
+        "lidar", lambda x: x[:1], output="lidar_f", in_place=False
+    )
+    sample_ds = sample_ds.transform(
+        "labels", lambda x: x[:1], output="labels_f", in_place=False
+    )
+    sample_ds = sample_ds.transform(
+        lambda s: s, in_place=False
+    )  # reads both lidar_f and labels_f if needed
     sample = sample_ds[0]
     assert sample.data["lidar_f"].shape == (1, 2)
     assert sample.data["labels_f"].shape == (1,)
@@ -268,7 +292,7 @@ def test_filter_empty(multi_ds):
 
 def test_filter_chaining_with_transform(multi_ds):
     view = multi_ds.filter(lambda s: s.data["lidar"].shape[0] >= 3).transform(
-        "lidar", lambda x: x * 2
+        "lidar", lambda x: x * 2, in_place=False
     )
     sample = view[0]
     np.testing.assert_array_equal(sample.data["lidar"], np.ones((3, 3)) * 2)
@@ -301,7 +325,7 @@ def test_filter_from_precomputed_indices(multi_ds):
 
 def test_filter_parent_transforms_applied(multi_ds):
     """Transforms registered on the parent must be visible in the filtered view."""
-    multi_ds.transform("lidar", lambda x: x * 10)
+    multi_ds = multi_ds.transform("lidar", lambda x: x * 10, in_place=False)
     view = multi_ds.filter(lambda s: s.data["lidar"].shape[0] >= 3)
     sample = view[0]
     np.testing.assert_array_equal(sample.data["lidar"], np.ones((3, 3)) * 10)

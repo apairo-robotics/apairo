@@ -436,3 +436,50 @@ def test_a_tolerance_naming_no_channel_of_the_view_is_reported(tmp_path, capsys)
     issues = json.loads(capsys.readouterr().out)["issues"]
     assert any("'tolerance' names channel 'lidar'" in i for i in issues)
     assert any("tolerance of 'imu' is not a duration" in i for i in issues)
+
+
+# ── the registry under concurrent writers (Review 2026-12-09, CORE-02) ───────
+
+
+def test_two_interleaved_persists_keep_both_entries(tmp_path, monkeypatch):
+    """Two views persisted at once both end up in views.yaml; an unreadable
+    registry is refused, not replaced. Review 2026-12-09."""
+    import threading
+
+    from apairo.core import views as views_mod
+    from apairo.core.config import ConfigError
+
+    seq = _seq(tmp_path / "seq")
+    ds = RawDataset(seq)
+    a = ds.synchronize(reference="cam", method="nearest")
+    b = ds.synchronize(reference="cam", method="previous")
+
+    # The second writer starts while the first holds the registry it read.
+    first_read, go = threading.Event(), threading.Event()
+    real = views_mod.read_views
+
+    def slow(seq_dir):
+        views = real(seq_dir)
+        if not first_read.is_set():
+            first_read.set()
+            go.wait(0.5)
+        return views
+
+    monkeypatch.setattr(views_mod, "read_views", slow)
+    t = threading.Thread(target=lambda: a.persist("a_nearest"))
+    t.start()
+    first_read.wait()
+    threading.Timer(0.1, go.set).start()
+    b.persist("b_previous")
+    t.join()
+    assert sorted(
+        yaml.safe_load((seq / ".apairo/views.yaml").read_text())["views"]
+    ) == [
+        "a_nearest",
+        "b_previous",
+    ]
+
+    (seq / ".apairo/views.yaml").write_text("views: [unclosed\n  - x: : :\n")
+    with pytest.raises(ConfigError, match="views.yaml"):
+        a.persist("c_new")
+    assert "c_new" not in (seq / ".apairo/views.yaml").read_text()

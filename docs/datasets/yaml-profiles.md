@@ -99,7 +99,7 @@ modalities:
 | `cast_dtype` | no | NumPy dtype name for a final `.astype()` cast -- e.g., `int64` to convert `int32` labels (commonly so a downstream `nn.CrossEntropyLoss` gets `Long` targets). (Formerly `torch_dtype`, a misnomer now removed -- it has always resolved to a NumPy dtype; apairo has no torch dependency.) |
 | `loader` | no | Override the default loader. Per-frame: `bin`, `npy`, `img`. Sequence-file: `txt_rows` (one row per frame in a single `.txt` file). |
 | `subpath` | no | Extra path components below the modality directory. Use when there is an additional sub-folder between the channel directory and the files. |
-| `optional` | no | If `true`, the key is silently skipped when absent from disk instead of raising `FileNotFoundError`. Default: `false`. |
+| `optional` | no | If `true`, an explicitly requested key is silently skipped when absent from disk instead of raising `FileNotFoundError`. Default: `false`. With `keys=None`, the default keys are the channels found on disk, so an absent key is skipped whether or not it is optional. |
 
 ### Loader selection
 
@@ -145,21 +145,7 @@ to tensors at the edge (a `DataLoader` `collate_fn`), never inside the dataset:
 === "GOOSE"
 
     ```yaml
-    layers:
-      - split: [train, val, test]   # root/lidar/train/
-      - modality                    # root/lidar/train/seq/ -- folder = key name
-      - split: [train, val, test]   # root/labels/train/
-      - sequence                    # root/labels/train/seq_001/
-
-    modalities:
-      lidar:
-        ext: .bin
-        dtype: float32
-        reshape: [-1, 4]
-      labels:
-        ext: .label
-        dtype: int32
-        cast_dtype: int64
+    --8<-- "apairo/dataset/profiles/goose.yaml"
     ```
 
     !!! info "Why two `split` layers?"

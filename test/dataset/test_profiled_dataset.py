@@ -637,3 +637,40 @@ def test_run_preprocess_reopens_a_deprecated_sequence_ids_as_sequences(goose_roo
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         _GooseDS(goose_root, keys=["lidar"], **ds._open_kwargs)
+
+
+# ──────────────── derived-only channels, profile with a clock ─────────────────
+
+
+def _kitti_root_with_ground(root):
+    for seq in ["00", "01"]:
+        sd = root / "sequences" / seq
+        (sd / "times.txt").write_text("".join(f"{i * 0.1:.6e}\n" for i in range(4)))
+        (sd / "ground").mkdir()
+        for i in range(4):
+            np.save(sd / "ground" / f"{i:06d}.npy", np.full(3, i))
+    _write_apairo(root, "ground", "npys")
+    return root
+
+
+def test_derived_only_with_clock_source(kitti_root):
+    """Review 2026-12-09 (CORE-40): a derived-only opening of a profile whose
+    clock source (times.txt) is on disk raised KeyError."""
+    root = _kitti_root_with_ground(kitti_root)
+    ds = _KittiDS(root, keys=["ground"])
+    assert len(ds) == 8
+    assert ds[5].data["ground"].tolist() == [1, 1, 1]
+    assert ds.timestamps is not None
+
+
+def test_purge_preprocessed_channel_of_profiled_dataset(kitti_root):
+    """Review 2026-12-09 (CORE-43): purging a preprocessed channel dropped its
+    declaration, raised KeyError and left the data on disk."""
+    root = _kitti_root_with_ground(kitti_root)
+    _KittiDS.remove_channel(root, "ground", data=True)
+
+    from apairo.core.config import read_config
+
+    assert "ground" not in read_config(root)["channels"]
+    assert not list(root.glob("sequences/*/ground"))
+    assert len(list(root.glob("sequences/*/velodyne/*.bin"))) == 8

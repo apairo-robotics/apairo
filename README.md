@@ -158,16 +158,24 @@ ds.run_preprocess(TravLabel())
 ds = ds.transform("lidar", expensive_ground_prior, output="ground_prior")
 ds_prior = ds.select(["ground_prior"]).cache()
 
-# 3. Build train split — filter, join cached prior, apply augmentation
+# 3. Build train split — join cached prior, filter, apply augmentation
+#    (join needs equal lengths, so it comes before filter)
+def range_filter(sample, max_range=50.0):
+    # one mask for every per-point channel, so they stay aligned
+    mask = np.linalg.norm(sample.data["lidar"][:, :3], axis=1) < max_range
+    for key in ("lidar", "trav_gt", "ground_prior"):
+        sample.data[key] = sample.data[key][mask]
+    return sample
+
 valid = np.load("cache/valid_indices.npy")
 ds_train = (
     Rellis3DDataset(root, keys=["lidar", "trav_gt"])
-    .filter(valid)
     .join(ds_prior)
-    .transform("lidar", RangeFilter(max=50.0))
+    .filter(valid)
+    .transform(range_filter)
 )
 
-# 4. Drop into DataLoader — no adapter needed
+# 4. Drop into DataLoader — Sample is not a Mapping, so give a collate_fn
 loader = DataLoader(ds_train, batch_size=8, shuffle=True, collate_fn=my_collate)
 ```
 

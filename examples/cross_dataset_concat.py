@@ -5,8 +5,8 @@ heterogeneous platforms:
 
   - Per-dataset normalization applied *before* concat (intensity statistics
     differ per sensor; normalise within each source, then merge).
-  - Key renaming via a sample-level transform so all three datasets expose the
-    same channel names before concat takes their intersection.
+  - Key renaming (publish under the new name, then select) so all three
+    datasets expose the same channels before concat takes their intersection.
   - repeat() to re-balance per-dataset contribution: upsample RELLIS ×3
     so it contributes the same number of frames as GOOSE.
   - A single DataLoader that draws uniformly from all three sources.
@@ -24,6 +24,8 @@ from apairo import Goose3DDataset, Rellis3DDataset, SemanticKittiDataset
 RELLIS_ROOT = Path("/data/RELLIS")
 GOOSE_ROOT = Path("/data/goose/GOOSE_3D/train")
 KITTI_ROOT = Path("/data/semantic_kitti")
+# SemanticKITTI declares no splits: pick the training sequences explicitly.
+KITTI_TRAIN_SEQUENCES = ["00", "01", "02", "03", "04", "05", "06", "07", "09", "10"]
 
 
 def normalize_intensity(mean, std):
@@ -35,19 +37,15 @@ def normalize_intensity(mean, std):
     return _fn
 
 
-def rename_key(src, dst):
-    def _fn(sample):
-        sample.data[dst] = sample.data.pop(src)
-        return sample
-
-    return _fn
+def identity(labels):
+    return labels
 
 
 # ---------------------------------------------------------------------------
 # Per-dataset views
 #
 # Each source is normalised with its own sensor statistics, then its
-# traversability channel is renamed to "trav_gt" so ConcatDataset.keys
+# traversability channel is published as "trav_gt" so ConcatDataset.keys
 # (which takes the intersection) sees a consistent schema.
 # ---------------------------------------------------------------------------
 
@@ -61,11 +59,12 @@ ds_rellis = (
 ds_goose = (
     Goose3DDataset(GOOSE_ROOT, keys=["lidar", "trav_label"])
     .transform("lidar", normalize_intensity(mean=0.52, std=0.21))
-    .transform(rename_key("trav_label", "trav_gt"))
+    .transform("trav_label", identity, output="trav_gt")
+    .select(["lidar", "trav_gt"])
 )
 
 ds_kitti = SemanticKittiDataset(
-    KITTI_ROOT, keys=["lidar", "trav_gt"], split="train"
+    KITTI_ROOT, keys=["lidar", "trav_gt"], sequences=KITTI_TRAIN_SEQUENCES
 ).transform("lidar", normalize_intensity(mean=0.41, std=0.18))
 
 
@@ -81,10 +80,19 @@ ds_train = ds_rellis.repeat(3).concat(ds_goose, ds_kitti)
 print(f"Total training frames : {len(ds_train)}")
 print(f"Active channels       : {ds_train.keys}")
 
-loader = DataLoader(ds_train, batch_size=8, shuffle=True, num_workers=4)
+
+def collate(samples):
+    # Sample is not a Mapping, so torch's default collate refuses it. Point
+    # clouds have a variable number of points: keep one array per frame.
+    return {key: [s.data[key] for s in samples] for key in ("lidar", "trav_gt")}
+
+
+loader = DataLoader(
+    ds_train, batch_size=8, shuffle=True, num_workers=4, collate_fn=collate
+)
 
 for batch in loader:
-    lidar = batch["lidar"]  # (B, N, 4)
-    labels = batch["trav_gt"]  # (B, N)
+    lidar = batch["lidar"]  # list of B arrays, each (N_i, 4)
+    labels = batch["trav_gt"]  # list of B arrays, each (N_i,)
     # ... training step ...
     break

@@ -74,7 +74,7 @@ execution context** — not by concept:
   (ground segmentation, odometry, learned models). Runs once on a data
   server; its dependencies never contaminate training environments.
 - **`apairo_ros`** — rosbags in, apairo layouts out; bags read in place.
-- **`apairo_visu`** — visualization via rerun.
+- **`apairo_visu`** — viewers (`apairo visu`, `apairo studio`, `apairo rerun`), each behind its own extra.
 
 The contracts crossing these boundaries are deliberately tiny: a
 transform is a callable on an array or a `Sample`; a preprocessor is a

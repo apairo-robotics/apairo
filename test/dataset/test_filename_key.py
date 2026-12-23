@@ -429,3 +429,25 @@ def test_heterogeneous_name_captures_only_the_key(tmp_path):
     np.testing.assert_array_equal(
         RawDataset(root, keys=["cam"]).timestamps["cam"], [1000.0, 1000.0, 1001.0]
     )
+
+
+def test_unpadded_millisecond_field_orders_numerically(tmp_path):
+    """Review 2026-12-09: `<sec>_<ms>` stems whose ms field is not padded sort
+    numerically, so the computed keys are non-decreasing."""
+    names = ["100_5.npy", "100_105.npy", "100_95.npy", "101_5.npy"]
+    _frames(tmp_path / "camera", names)
+    write_config(
+        tmp_path,
+        {
+            "version": 1,
+            "channels": {
+                "camera": {
+                    "kind": "raw",
+                    "loader": "npys",
+                    "key": {"name": r"(\d+)_(\d+)", "scale": [1, 0.001]},
+                }
+            },
+        },
+    )
+    ds = RawDataset(tmp_path)
+    assert np.allclose(ds.timestamps["camera"], [100.005, 100.095, 100.105, 101.005])

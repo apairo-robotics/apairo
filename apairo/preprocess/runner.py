@@ -1,15 +1,26 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
+import os
 import shutil
+import socket
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from apairo.core.channel_files import (
+    IN_PROGRESS,
+    channels_sharing,
+    is_incomplete,
+)
+from apairo.core.config import CONFIG_DIR, config_lock, remove_channel
 from apairo.core.formats import Format, find_format, formats, get_format
+from apairo.core.naming import FRAME_ORDER
 from apairo.core.preprocessor import (
     FramePreprocessor,
     SequencePreprocessor,
@@ -29,7 +40,18 @@ _STACKED_DEFAULT = "npy"
 
 
 # Marks an output directory whose run has not registered its channel yet.
-_IN_PROGRESS = ".apairo-incomplete"
+_IN_PROGRESS = IN_PROGRESS
+# In a channel's directory whatever its format, or left there by the system.
+_NEUTRAL = frozenset(
+    {
+        "timestamps.txt",
+        "timestamps.txt.tmp",
+        _IN_PROGRESS,
+        CONFIG_DIR,
+        ".DS_Store",
+        "Thumbs.db",
+    }
+)
 
 
 def _writable(name: str, label: str) -> Format:
@@ -58,7 +80,10 @@ class _OutputFormats:
     2. otherwise the format of the input channel, when it can hold the output:
        an image mask stays an image, a cloud stays a cloud;
     3. otherwise ``npys`` (one ``.npy`` per frame) for a frame preprocessor,
-       ``npy`` (one stacked array) for a sequence preprocessor.
+       ``npy`` (one stacked array) for a sequence preprocessor -- ``npys``
+       again when its rows differ in shape.
+
+    An object array is never written: np.save would pickle it.
 
     A stacked format holds every frame of a sequence, so it is ruled out when
     the run selects frames within sequences (a split listing frames): refused
@@ -89,10 +114,16 @@ class _OutputFormats:
     @staticmethod
     def _fits(fmt: Format, value: np.ndarray, *, frame: bool) -> bool:
         # One frame against a stacked format is tried as a one-row channel; a
-        # sequence's result against a per-frame format, as its first row.
+        # sequence's result against a per-frame format, as its first row. An
+        # object array (rows of different shapes) is never written: np.save
+        # would pickle it, and apairo does not read pickles back.
         if frame:
-            return fmt.can_write(value if fmt.per_frame else value[None])
-        return len(value) > 0 and fmt.can_write(value[0] if fmt.per_frame else value)
+            stored = value if fmt.per_frame else value[None]
+        elif len(value) == 0:
+            return False
+        else:
+            stored = np.asarray(value[0]) if fmt.per_frame else value
+        return stored.dtype != object and fmt.can_write(stored)
 
     def choose_all(self, results: dict[str, np.ndarray], *, frame: bool) -> dict:
         """Every output's format, decided before any of them is written: a
@@ -114,13 +145,7 @@ class _OutputFormats:
                     f"split). Run on every frame, or choose a per-frame format."
                 )
             if not self._fits(fmt, value, frame=frame):
-                writable = ", ".join(f.name for f in formats() if f.writes)
-                raise ValueError(
-                    f"{self._label}: output '{key}' ({value.dtype}, shape "
-                    f"{value.shape}{' per frame' if frame else ''}) cannot be "
-                    f"stored in the '{fmt.name}' format. Choose another with "
-                    f"output_format= or output_loader ({writable})."
-                )
+                self._refuse(key, value, fmt, frame=frame)
         else:
             self.automatic.add(key)
             candidate = self._input
@@ -131,11 +156,55 @@ class _OutputFormats:
                 and self._fits(candidate, value, frame=frame)
             ):
                 fmt = candidate
-            else:
+            elif self._fits(self._default, value, frame=frame):
                 fmt = self._default
+            else:
+                # Rows of different shapes cannot be stacked: one file each.
+                fmt = self._per_frame_default
+                if not self._fits(fmt, value, frame=frame):
+                    self._refuse(key, value, fmt, frame=frame)
         logger.info("%-20s  '%s' written as %s", self._label, key, fmt.name)
         self.chosen[key] = fmt
         return fmt
+
+    def _refuse(self, key: str, value: np.ndarray, fmt: Format, *, frame: bool):
+        writable = ", ".join(f.name for f in formats() if f.writes)
+        chosen = " (chosen to match the input)" if key in self.automatic else ""
+        if value.dtype == object:
+            raise ValueError(
+                f"{self._label}: output '{key}' is an object array (rows of "
+                f"different shapes{' per frame' if frame else ''}), which the "
+                f"'{fmt.name}' format would pickle. Return one numeric array "
+                f"per frame and write it per frame (output_format='npys')."
+            )
+        raise ValueError(
+            f"{self._label}: output '{key}' ({value.dtype}, shape "
+            f"{value.shape}{' per frame' if frame else ''}) cannot be "
+            f"stored in the '{fmt.name}' format{chosen}. Choose another with "
+            f"output_format= or output_loader ({writable})."
+        )
+
+    def check_frame(self, key: str, value: np.ndarray) -> None:
+        """A per-frame format was chosen on the first frame; every later frame
+        has to fit it too, or it would be cast or flattened without a word."""
+        fmt = self.chosen[key]
+        if fmt.per_frame and not self._fits(fmt, value, frame=True):
+            self._refuse(key, value, fmt, frame=True)
+
+    def check_sequence(self, key: str, value: np.ndarray) -> bool:
+        """The same for a sequence's whole result, every row of it. ``False``
+        when it does not fit the stacked format chosen automatically, which
+        :meth:`per_frame_instead` then replaces."""
+        fmt = self.chosen[key]
+        if fmt.per_frame:
+            for row in value:
+                self.check_frame(key, _to_numpy(row))
+            return True
+        if value.dtype != object and fmt.can_write(value):
+            return True
+        if key not in self.automatic:
+            self._refuse(key, value, fmt, frame=False)
+        return False
 
     def per_frame_instead(self, key: str) -> Format:
         """A format chosen automatically that turns out unable to hold the
@@ -218,6 +287,49 @@ def _refuse_collision(key: str, channels: dict, registry: Path) -> None:
             )
 
 
+def _refuse_foreign(
+    key: str,
+    directory: Path,
+    channels: dict,
+    formats_: Sequence[Format | None],
+    dataset: Any,
+) -> None:
+    """Replacing output *key* deletes what *directory* holds: refuse when that
+    is not all the output's own. *formats_* are those it may be stored in."""
+    if directory.is_symlink():
+        raise FileExistsError(
+            f"The output directory {directory} is a symbolic link to "
+            f"{directory.resolve()}: apairo does not delete through it. Empty "
+            f"that directory yourself, or choose another output_key."
+        )
+    # Whatever entry *key* has, its output is the directory of its own name.
+    sharing = channels_sharing({**channels, key: {}}, key, directory.parent)
+    if sharing:
+        raise FileExistsError(
+            f"Replacing '{key}' would delete the data of {', '.join(sharing)}, "
+            f"stored in the same directory ({directory}). Choose another "
+            f"output_key, or remove {'it' if len(sharing) == 1 else 'them'} first."
+        )
+    own = set(_NEUTRAL)
+    for fmt in formats_:
+        names = fmt.owned_names(directory, key) if fmt is not None else None
+        if names is None:
+            return  # the directory is the format's own store: it cannot be told
+        own |= names
+    foreign = {p.name for p in directory.iterdir()} - own
+    if foreign:
+        # The names of a profiled dataset's frames may hold a '_' themselves.
+        stems = {dataset.derived_path(i, key, "x").stem for i in range(len(dataset))}
+        foreign = {n for n in foreign if Path(n).stem not in stems}
+    if foreign:
+        shown = ", ".join(sorted(foreign)[:3]) + (", ..." if len(foreign) > 3 else "")
+        raise FileExistsError(
+            f"{directory} also holds files that are not part of the output "
+            f"'{key}' ({shown}), and replacing it would delete them. Move them, "
+            f"or choose another output_key."
+        )
+
+
 def _input_format(dataset: Any, preprocessor: Preprocessor) -> str | None:
     """The format the preprocessor's reference input is stored in -- its
     ``timestamps_from`` channel, else its first input -- when the dataset
@@ -240,6 +352,16 @@ def _input_format(dataset: Any, preprocessor: Preprocessor) -> str | None:
 def _to_numpy(data) -> np.ndarray:
     if hasattr(data, "detach"):  # torch.Tensor
         return data.detach().cpu().numpy()
+    if isinstance(data, (list, tuple)):
+        try:
+            return np.asarray(data)
+        except ValueError:
+            # Rows of different shapes (one label per point, say): kept as an
+            # object array of rows, which only a per-frame format can write.
+            rows = np.empty(len(data), dtype=object)
+            for i, row in enumerate(data):
+                rows[i] = _to_numpy(row)
+            return rows
     return np.asarray(data)
 
 
@@ -252,8 +374,27 @@ def _recipe_key(preprocessor, output_format: str | None = None) -> str:
     identity of what it produces. Only explicit, serializable attributes go in
     (class name, declared I/O, and scalar constructor params -- never code, never
     array-valued attributes), so an identical recipe hits and a declared-param
-    change mints a fresh one."""
+    change mints a fresh one. A preprocessor with a ``get_config()`` -- what
+    rebuilds it, private parameters included -- is hashed by that, in the form a
+    chain declares it (a function by its path, a set sorted), instead of its
+    public attributes. A value that cannot be declared that way falls back to
+    them."""
+    from apairo.core.chain_io import ChainDeclarationError, _encode
+
     scalar = (int, float, str, bool, type(None))
+    params: Any = None
+    get_config = getattr(preprocessor, "get_config", None)
+    if callable(get_config):
+        try:
+            params = _encode(get_config(), "get_config()")
+        except ChainDeclarationError:
+            params = None
+    if params is None:
+        params = {
+            k: v
+            for k, v in sorted(vars(preprocessor).items())
+            if not k.startswith("_") and isinstance(v, scalar)
+        }
     spec = {
         "class": type(preprocessor).__qualname__,
         "input_keys": list(preprocessor.input_keys),
@@ -263,13 +404,9 @@ def _recipe_key(preprocessor, output_format: str | None = None) -> str:
         "output_loader": output_format or getattr(preprocessor, "output_loader", None),
         "timestamps_from": preprocessor.timestamps_from,
         "sources": list(preprocessor.sources or []),
-        "params": {
-            k: v
-            for k, v in sorted(vars(preprocessor).items())
-            if not k.startswith("_") and isinstance(v, scalar)
-        },
+        "params": params,
     }
-    blob = json.dumps(spec, sort_keys=True, default=str)
+    blob = json.dumps(spec, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
@@ -404,16 +541,22 @@ def run(
         reuse: Recipe-addressed idempotency. When ``True``, an output already on
             disk whose registered recipe matches this preprocessor's declared
             config is left untouched (the run is a no-op); a *changed* recipe is
-            regenerated. The recipe hashes only declared attributes (never code),
-            so it catches a scalar-parameter change but not an edit to
-            ``__call__`` or an array-valued attribute -- use ``overwrite=True``
-            after changing the body.
+            regenerated, and a channel with no recipe, which this function did
+            not write, is refused. The recipe hashes only declared attributes
+            (never code) -- the public scalar ones, or ``get_config()`` when the
+            preprocessor has one -- so it catches a parameter change but not an
+            edit to ``__call__`` or an array-valued attribute -- use
+            ``overwrite=True`` after changing the body.
         output_format: The format to write the output in, overriding the
             preprocessor's ``output_loader``.
 
     Raises:
         FileExistsError: If output already exists and neither ``overwrite`` nor
-            ``reuse`` is set.
+            ``reuse`` is set, or whatever the flags when the run covers a split
+            listing frames within sequences: run on the whole root instead.
+            Also, before anything is deleted, if the output directory holds
+            anything but the output, is a symbolic link, or is being written by
+            another run.
         TypeError: If ``preprocessor`` is neither ``FramePreprocessor`` nor
             ``SequencePreprocessor``.
         ValueError: If a multi-input preprocessor's inputs are on different
@@ -428,13 +571,21 @@ def run(
         )
     requested = output_format or getattr(preprocessor, "output_loader", None)
     dataset = dataset_cls(root_dir, keys=preprocessor.input_keys, **dataset_kwargs)
+    # A split listing frames within sequences selects some of each one's frames.
+    frame_split = getattr(dataset, "_frame_filter", None) is not None
     outputs = _OutputFormats(
         preprocessor,
         requested,
         _input_format(dataset, preprocessor),
-        # A split listing frames within sequences selects some of each one's
-        # frames: a stacked array, row i being frame i, could not hold them.
-        stacked_ok=getattr(dataset, "_frame_filter", None) is None,
+        # A stacked array, row i being frame i, could not hold them.
+        stacked_ok=not frame_split,
+    )
+    # An input that is itself in the frame order of an older apairo passes it on:
+    # this output is not in the current one either.
+    opened = dataset.sequences if getattr(dataset, "_is_root", False) else [dataset]
+    in_old_order = getattr(type(opened[0]), "_in_old_order", None)
+    stale_input = in_old_order is not None and any(
+        in_old_order(seq, key) for seq in opened for key in seq.keys
     )
     dataset = _group_same_clock(dataset, preprocessor)
     n = len(dataset)
@@ -445,36 +596,81 @@ def run(
         registry: _declared_channels(registry, dataset_kwargs.get("declare"))
         for _, registry, _ in targets
     }
-    for _, registry, key in targets:
-        _refuse_collision(key, registries[registry], registry)
+    for directory, registry, key in targets:
+        # Only a run that had passed this check leaves a marker: an entry that
+        # calls its leftover a raw channel comes from a scan made since.
+        if not is_incomplete(directory):
+            _refuse_collision(key, registries[registry], registry)
+    # An input may be named by its alias, the output is named by its directory.
+    read = set(preprocessor.input_keys) | {
+        name
+        for channels in registries.values()
+        for name, meta in channels.items()
+        if meta.get("alias") in preprocessor.input_keys
+    }
+    own = sorted(set(preprocessor.outputs) & read)
+    if own:
+        raise ValueError(
+            f"{type(preprocessor).__name__}: output '{own[0]}' is also its own "
+            f"input, and a recomputed output is removed before it is read. "
+            f"Choose another output_key, then rename or remove the old channel."
+        )
 
     # A run interrupted before it registered its output (Ctrl-C, a crash, an
     # exception in the preprocessor) leaves its marker behind: that output is
     # apairo's and incomplete, so it is removed, whatever the flags. Without
     # this the directory held data no channel entry accounted for, and neither
     # overwrite nor reuse could run again.
+    leftover = {d for d, _, _ in targets if is_incomplete(d)}
     for directory, _, key in targets:
-        if (directory / _IN_PROGRESS).exists():
-            logger.info(
-                "Removing the incomplete output '%s' of an interrupted run (%s).",
-                key,
-                directory,
-            )
-            shutil.rmtree(directory)
+        if directory in leftover:
+            _refuse_alive(directory, key)
 
     def holds_data(directory: Path) -> bool:
-        return directory.is_dir() and any(directory.iterdir())
+        return (
+            directory not in leftover
+            and directory.is_dir()
+            and any(directory.iterdir())
+        )
 
     def registered(key: str, registry: Path) -> dict | None:
         entry = registries[registry].get(key)
         return entry if isinstance(entry, dict) else None
 
+    # A split listing frames covers part of each sequence, but an output is a
+    # whole channel directory: reuse would skip the frames of this split, and
+    # overwrite would delete those of the others.
+    if frame_split:
+        for directory, _, key in targets:
+            if holds_data(directory):
+                raise FileExistsError(
+                    f"Output '{key}' already holds data ({directory}), and this "
+                    f"run covers only the frames of a split: reusing it would "
+                    f"skip them, replacing it would delete the other splits' "
+                    f"frames. Run on the whole root (without split=), or delete "
+                    f"the channel first."
+                )
+
     # reuse: an output already on disk under an identical recipe is a no-op; a
     # changed recipe regenerates (the old output is stale). Without reuse, any
     # existing output still raises unless overwrite is set.
-    if reuse and all(
-        holds_data(d) and (registered(key, r) or {}).get("recipe") == recipe
-        for d, r, key in targets
+    def in_older_order(key: str) -> bool:
+        if in_old_order is None:
+            return False
+        try:
+            stored = dataset_cls(root_dir, keys=[key], **dataset_kwargs)
+        except (OSError, ValueError, KeyError):
+            return False
+        sequences = stored.sequences if getattr(stored, "_is_root", False) else [stored]
+        return any(in_old_order(seq, key) for seq in sequences)
+
+    if (
+        reuse
+        and all(
+            holds_data(d) and (registered(key, r) or {}).get("recipe") == recipe
+            for d, r, key in targets
+        )
+        and not any(in_older_order(key) for key in preprocessor.outputs)
     ):
         logger.info(
             "%-20s  %s  up to date (recipe match) -- skipped",
@@ -482,7 +678,14 @@ def run(
             root_dir.name,
         )
         return
+    doomed: list[tuple[Path, Path, str]] = []
     for directory, registry, key in targets:
+        if directory in leftover:
+            # Of the run that was interrupted, or of the output it replaced.
+            written = [f for f in formats() if f.writes]
+            _refuse_foreign(key, directory, registries[registry], written, dataset)
+            doomed.append((directory, registry, key))
+            continue
         if not holds_data(directory):
             continue
         if not (overwrite or reuse):
@@ -496,9 +699,17 @@ def run(
                 f"{directory} holds data apairo did not write as '{key}': it is "
                 f"left alone. Delete it, or choose another output_key."
             )
-        # Recomputed: the old output goes first, so files of a previous format
-        # cannot be read back with the new ones.
-        shutil.rmtree(directory)
+        entry = registered(key, registry) or {}
+        if not overwrite and "recipe" not in entry:
+            raise FileExistsError(
+                f"'{key}' already holds data that run_preprocess did not write (in "
+                f"{directory}): reuse=True only recomputes its own outputs. Pass "
+                f"overwrite=True to replace it, or choose another output_key."
+            )
+        stored = find_format(entry.get("loader"))
+        _refuse_foreign(key, directory, registries[registry], [stored], dataset)
+        doomed.append((directory, registry, key))
+    seen = {d: _state(d, registries[r].get(key)) for d, r, key in targets}
 
     logger.info(
         "%-20s  %s  (%d frame%s)",
@@ -508,11 +719,28 @@ def run(
         "s" if n != 1 else "",
     )
 
-    for directory, _, _ in targets:
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / _IN_PROGRESS).touch()
-
+    # Every refusal is behind, save one: another run may have taken an output
+    # since. The marker goes in first, so a run killed from here on, even while
+    # it deletes the old output, leaves one known to be incomplete.
+    _claim(targets)
+    cleared: set[Path] = set()
     try:
+        for registry in registries:
+            registries[registry] = _declared_channels(
+                registry, dataset_kwargs.get("declare")
+            )
+        for directory, registry, key in targets:
+            if _state(directory, registries[registry].get(key)) != seen[directory]:
+                raise FileExistsError(
+                    f"Output '{key}' ({directory}) was written by another run "
+                    f"while this one was starting. It is left as it is."
+                )
+        # Recomputed: the old output goes first, so files of a previous format
+        # cannot be read back with the new ones.
+        for directory, _, _ in doomed:
+            cleared.add(directory)
+            _clear(directory)
+        cleared.update(directory for directory, _, _ in targets)
         if isinstance(preprocessor, FramePreprocessor):
             _run_frame(preprocessor, dataset, outputs)
         else:
@@ -520,8 +748,23 @@ def run(
     except BaseException:
         # An error or Ctrl-C: nothing half-written stays behind. (A process
         # killed outright leaves the marker, and the next run removes it.)
+        # An old output not reached yet is still whole, and stays.
         for directory, _, _ in targets:
-            shutil.rmtree(directory, ignore_errors=True)
+            if directory in cleared:
+                _discard(directory)
+            elif directory in leftover:
+                _abandon(directory)
+            else:
+                _release(directory)
+        # The replaced outputs are gone: so is their declaration, or their key
+        # would be declared with nothing behind it.
+        for directory, registry, key in doomed:
+            if directory not in cleared:
+                continue
+            try:
+                remove_channel(registry, key)
+            except (KeyError, FileNotFoundError):
+                pass  # declared elsewhere (a declaration file), not in channels.yaml
         raise
 
     keys = preprocessor.outputs
@@ -530,6 +773,9 @@ def run(
     # so on a root the channel must be declared in *each* sequence's channels.yaml
     # -- a single root-level registration would be unloadable. A single sequence
     # (root_dir is the sequence dir) registers once, unchanged.
+    # Only the asynchronous family reads its frames by the versioned rule.
+    versioned = in_old_order is not None and not stale_input
+    marks = {"frame_order": FRAME_ORDER} if versioned else {}
     for seq_dir in dict.fromkeys(registry for _, registry, _ in targets):
         for key in keys:
             dataset_cls.register_channel(
@@ -539,10 +785,119 @@ def run(
                 timestamps_from=preprocessor.timestamps_from,
                 sources=preprocessor.sources,
                 recipe=recipe,
+                **marks,
             )
     # Registered: the output is complete.
     for directory, _, _ in targets:
         (directory / _IN_PROGRESS).unlink(missing_ok=True)
+
+
+def _refuse_alive(directory: Path, key: str) -> None:
+    marker = directory / _IN_PROGRESS
+    if _run_is_alive(marker):
+        raise FileExistsError(
+            f"Output '{key}' is being written by a run in progress "
+            f"({directory}). Wait for it to finish, or choose another "
+            f"output_key. If that run is gone, delete {marker}."
+        )
+
+
+def _state(directory: Path, entry: Any) -> tuple:
+    """What a run checks of an output before it replaces it."""
+    names = {p.name for p in directory.iterdir()} if directory.is_dir() else set()
+    return names - {_IN_PROGRESS}, entry
+
+
+def _claim(targets: list[tuple[Path, Path, str]]) -> None:
+    """Mark every output directory as this run's, or none: a marker is created
+    by one run only, and one left by a run that is gone is taken over under the
+    registry's lock, so two runs cannot both take it."""
+    undo: list[tuple[Any, Path]] = []
+    try:
+        for directory, registry, key in targets:
+            directory.mkdir(parents=True, exist_ok=True)
+            marker = directory / _IN_PROGRESS
+            with config_lock(registry):
+                if marker.exists():
+                    _refuse_alive(directory, key)
+                    logger.info(
+                        "Removing the incomplete output '%s' of an interrupted "
+                        "run (%s).",
+                        key,
+                        directory,
+                    )
+                    marker.write_text(_owner(), encoding="utf-8")
+                    undo.append((_abandon, directory))
+                else:
+                    with open(marker, "x", encoding="utf-8") as f:
+                        f.write(_owner())
+                    undo.append((_release, directory))
+    except BaseException:
+        for back, directory in undo:
+            back(directory)
+        raise
+
+
+def _owner() -> str:
+    return f"{socket.gethostname()}\n{os.getpid()}\n"
+
+
+def _release(directory: Path) -> None:
+    """Take this run's marker back, and the directory if it was made for it."""
+    with contextlib.suppress(OSError):
+        (directory / _IN_PROGRESS).unlink(missing_ok=True)
+        directory.rmdir()  # only when empty
+
+
+def _abandon(directory: Path) -> None:
+    """Leave an incomplete output as nobody's: the next run removes it, even if
+    this process is still there."""
+    with contextlib.suppress(OSError):
+        (directory / _IN_PROGRESS).write_text("")
+
+
+def _clear(directory: Path) -> None:
+    """Empty *directory*, whose content was checked, but for the marker. A
+    symbolic link in it is removed, never followed."""
+    for path in list(directory.iterdir()):
+        if path.name == _IN_PROGRESS:
+            continue
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+
+
+def _discard(directory: Path) -> None:
+    """Remove a half-written output; its marker last, so that what cannot be
+    removed is still known to be incomplete."""
+    try:
+        _clear(directory)
+    except OSError:
+        _abandon(directory)
+    else:
+        _release(directory)
+
+
+def _run_is_alive(marker: Path) -> bool:
+    """Whether the run that wrote *marker* is still going: it ran on this host,
+    and its process exists. A marker without a readable owner, or from another
+    host, cannot be told from a leftover, and is taken for one. Nor can any
+    marker on Windows, where ``os.kill(pid, 0)`` is a Ctrl+C, not a probe."""
+    if os.name == "nt":
+        return False
+    try:
+        host, pid = marker.read_text(encoding="utf-8").split()[:2]
+        if host != socket.gethostname() or int(pid) == os.getpid():
+            return False
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # the process exists, under another user
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def _run_frame(
@@ -568,33 +923,44 @@ def _run_frame(
         chosen = outputs.choose_all(results, frame=True)
         for key, result in results.items():
             fmt = chosen[key]
+            outputs.check_frame(key, result)
             path = dataset.derived_path(idx, key, _ext(fmt))
             if fmt.per_frame:
                 fmt.write_frame(path, result)
             else:
+                # A copy: the preprocessor may return the same buffer again.
                 stacks.setdefault((path.parent, key), (fmt, []))[1].append(
-                    (idx, result)
+                    (idx, result.copy())
                 )
             if sample.timestamp is not None:
                 seq_timestamps.setdefault(path.parent, []).append(sample.timestamp)
 
-    for (directory, key), (fmt, rows) in stacks.items():
+    # One format for the channel: it is settled on every sequence before the
+    # first one is written.
+    for (_, key), (fmt, rows) in stacks.items():
+        if outputs.chosen[key].per_frame:
+            continue  # settled by an earlier sequence
         if len({row.shape for _, row in rows}) == 1:
-            fmt.write_channel(directory, key, np.stack([row for _, row in rows]))
+            if not outputs.check_sequence(key, np.stack([row for _, row in rows])):
+                outputs.per_frame_instead(key)
         elif key in outputs.automatic:
             # Chosen on frame 0, the stacked format cannot hold frames of
             # several shapes; nothing is written yet, so write them per frame.
-            per_frame = outputs.per_frame_instead(key)
-            for idx, row in rows:
-                per_frame.write_frame(
-                    dataset.derived_path(idx, key, _ext(per_frame)), row
-                )
+            outputs.per_frame_instead(key)
         else:
             raise ValueError(
                 f"{preprocessor.__class__.__name__}: output '{key}' changes shape "
                 f"from frame to frame, so it cannot be stacked into one "
                 f"'{fmt.name}' array; write it per frame (npys)."
             )
+    for (directory, key), (_, rows) in stacks.items():
+        fmt = outputs.chosen[key]
+        if fmt.per_frame:
+            for idx, row in rows:
+                outputs.check_frame(key, row)
+                fmt.write_frame(dataset.derived_path(idx, key, _ext(fmt)), row)
+        else:
+            fmt.write_channel(directory, key, np.stack([row for _, row in rows]))
     for directory, timestamps in seq_timestamps.items():
         np.savetxt(directory / "timestamps.txt", timestamps)
 
@@ -610,6 +976,8 @@ def _run_sequence(
     # Per-sequence groups of global frame indices; datasets that do not expose a
     # sequence structure are treated as one sequence.
     groups = getattr(dataset, "_seq_groups", None) or {None: list(range(len(dataset)))}
+    # Where each stacked output was written, in case a later sequence cannot be.
+    stacked: dict[str, list[tuple[Path, list[int]]]] = {}
 
     for indices in groups.values():
         if not indices:
@@ -635,6 +1003,12 @@ def _run_sequence(
             pass
         chosen = outputs.choose_all(results, frame=False)
         for key, result in results.items():
+            if not outputs.check_sequence(key, result):
+                old, chosen[key] = chosen[key], outputs.per_frame_instead(key)
+                outputs.check_sequence(key, result)
+                for directory, rows in stacked.pop(key, []):
+                    _unstack(dataset, directory, key, rows, old, chosen[key])
+        for key, result in results.items():
             fmt = chosen[key]
             directory = dataset.derived_path(indices[0], key, _ext(fmt)).parent
             if fmt.per_frame:
@@ -655,3 +1029,28 @@ def _run_sequence(
                 fmt.write_channel(directory, key, result)
                 if seq_ts and len(seq_ts) == len(result):
                     np.savetxt(directory / "timestamps.txt", seq_ts)
+                stacked.setdefault(key, []).append((directory, indices))
+
+
+def _unstack(
+    dataset, directory: Path, key: str, indices: list[int], old: Format, new: Format
+) -> None:
+    """Rewrite the output an earlier sequence stored stacked, in *old*, one file
+    per frame in *new*: a channel has one format in all its sequences."""
+    names = old.owned_names(directory, key)
+    loader = old.open(directory, {"loader": old.name})
+    if names is None or len(loader) != len(indices):
+        raise ValueError(
+            f"Output '{key}' was stored in the '{old.name}' format for "
+            f"{directory.parent.name}, and a later sequence, whose rows differ in "
+            f"shape, cannot be; nor can the first be rewritten one file per frame. "
+            f"Choose a per-frame format with output_format=."
+        )
+    for row, idx in enumerate(indices):
+        new.write_frame(
+            dataset.derived_path(idx, key, _ext(new)), np.array(loader[row])
+        )
+    del loader  # closed before its files go
+    for name in names:
+        path = directory / name
+        shutil.rmtree(path) if path.is_dir() else path.unlink()

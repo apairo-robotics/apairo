@@ -52,6 +52,7 @@ class IMGLoader(AbstractLoader):
                     f
                     for f in os.listdir(directory)
                     if os.path.splitext(f)[1].lower() in _IMG_EXTS
+                    and not f.startswith(".")  # AppleDouble '._' companions
                 ),
                 key=_img_sort_key,
             )

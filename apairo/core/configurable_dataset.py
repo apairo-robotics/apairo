@@ -7,6 +7,7 @@ from pathlib import Path
 
 from apairo.core.config import (
     config_exists,
+    config_lock,
     read_config,
     write_config,
 )
@@ -157,6 +158,7 @@ class ConfigurableDataset:
         timestamps_from: str | None = None,
         sources: list[str] | None = None,
         recipe: str | None = None,
+        frame_order: int | None = None,
     ) -> None:
         """Register a preprocessed channel in ``sequence_dir/.apairo``.
 
@@ -169,6 +171,8 @@ class ConfigurableDataset:
             sources: Provenance -- channels this channel was derived from.
             recipe: Content hash of the producing preprocessor's declared config
                 (set by ``run_preprocess``; enables ``reuse=True`` skip/regenerate).
+            frame_order: Version of the frame-order rule its rows follow (set by
+                ``run_preprocess``).
         """
         _register_channel(
             sequence_dir,
@@ -177,6 +181,7 @@ class ConfigurableDataset:
             timestamps_from=timestamps_from,
             sources=sources,
             recipe=recipe,
+            frame_order=frame_order,
         )
 
     @classmethod
@@ -382,7 +387,13 @@ class ConfigurableDataset:
         if not config_exists(root_dir):
             config = self._bootstrap_config(root_dir)
             try:
-                write_config(root_dir, config)
+                # Under the lock, and re-checked: a channel registered while the
+                # detection ran (another process) must not be overwritten.
+                with config_lock(root_dir):
+                    if config_exists(root_dir):
+                        config = read_config(root_dir)
+                    else:
+                        write_config(root_dir, config)
             except OSError as exc:
                 logger.warning(
                     "Cannot write the .apairo sidecar in '%s' (%s); using the "

@@ -62,3 +62,35 @@ def test_a_channel_published_by_a_transform_can_be_filtered_on(ds):
     assert derived.filter("b", lambda v: v[0] >= 20).indices.tolist() == [2, 3]
     with pytest.raises(KeyError, match="no channel 'nope'"):
         derived.filter("nope", lambda v: True)
+
+
+@pytest.mark.parametrize("form", [range(1, 3), (1, 2)])
+def test_a_range_or_tuple_of_indices_is_a_selection(ds, form):
+    """Review 2026-12-09: the slice refusal recommends filter(range(a, b))."""
+    assert ds.filter(form).indices.tolist() == [1, 2]
+
+
+def test_the_per_channel_predicate_sees_stored_data_on_concat_and_join(ds):
+    """CH-14, review of 2026-12-23: on a join, and on a concat of views, the
+    predicate saw the transformed channel."""
+    scaled = ds.transform("a", lambda x: x * 10, in_place=False)
+
+    def keep(v):
+        return v[0] >= 2  # true for stored 2, 3; for transformed 10, 20, 30
+
+    parts = scaled.filter([0, 1, 2, 3]).concat(scaled.select(["a"]))
+    assert parts.filter("a", keep).indices.tolist() == [2, 3, 6, 7]
+    t = np.arange(4) * 0.1
+    other = StreamDataset({"b": (t, list(t))}).synchronize(reference="b")
+    for joined in (scaled.join(other), other.join(scaled)):
+        assert joined.filter("a", keep).indices.tolist() == [2, 3]
+    # two parents hold it: the last wins, as in the samples
+    twice = scaled.join(scaled.filter([3, 2, 1, 0]), on_collision="last")
+    assert twice.filter("a", keep).indices.tolist() == [0, 1]
+    derived = scaled.transform("a", lambda x: x, output="c", in_place=False)
+    assert derived.join(other).filter("c", lambda v: v[0] >= 20).indices.tolist() == [
+        2,
+        3,
+    ]
+    with pytest.raises(KeyError, match="no channel 'nope'"):
+        scaled.join(other).filter("nope", keep)
