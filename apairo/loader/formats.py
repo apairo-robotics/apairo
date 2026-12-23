@@ -4,6 +4,7 @@ core: every format-specific decision lives in one of these classes."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import numpy as np
 
 from apairo.core.config import KEY_UNITS
 from apairo.core.formats import Facts, Format
-from apairo.core.keys import epoch_unit, parse_column_key
+from apairo.core.keys import epoch_unit, parse_column_key, to_seconds
 from apairo.core.naming import is_frame_file
 from apairo.loader.bin_loader import BINLoader
 from apairo.loader.csv_loader import CSVLoader, looks_like_table, scan_table
@@ -199,7 +200,13 @@ class ZarrFormat(Format):
     priority = 10
 
     def detect(self, directory: Path) -> bool:
-        return (directory / ".zarray").exists() or (directory / "zarr.json").exists()
+        if (directory / ".zarray").exists():
+            return True
+        try:  # zarr 3 gives a group the same file as an array
+            meta = json.loads((directory / "zarr.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(meta, dict) and meta.get("node_type") == "array"
 
     def open(self, directory: Path, meta: dict, files: list[str] | None = None):
         return ZarrLoader(directory)
@@ -452,9 +459,10 @@ class Hdf5Format(Format):
         )
 
     def clock(self, loader, spec: dict, label: str) -> np.ndarray:
-        clock = loader.read(spec["array"]).astype(
-            np.float64
-        ).ravel() * _array_clock_scale(spec, label)
+        clock = to_seconds(
+            np.asarray(loader.read(spec["array"])).ravel(),
+            _array_clock_scale(spec, label),
+        )
         if len(clock) != len(loader):
             raise ValueError(
                 f"{label}: clock '{spec['array']}' has {len(clock)} values for "

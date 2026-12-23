@@ -162,6 +162,11 @@ class JsonlFormat(Format):
         return np.array([r[spec["member"]] for r in loader.records], dtype=float)
 ```
 
+`clock()` returns seconds. If the data holds integer nanoseconds, convert them with
+`apairo.core.keys.to_seconds(ns, 1e-9)`, as the built-in formats do. `ns * 1e-9`
+can differ in its last digit, and two stamps of the same instant would no longer
+pair.
+
 ```yaml
 channels:
   joints:
