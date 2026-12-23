@@ -63,6 +63,7 @@ from apairo.core.profiled_dataset import _natural_key
 from apairo.core.root_sequence import RootSequenceMixin
 from apairo.dataset.async_layout import AsyncLayoutDataset
 from apairo.dataset.async_layout.dataset import (
+    NoNewChannels,
     _bare_channel_entries,
     _declared_key_channels,
     _detect_loader,
@@ -470,20 +471,30 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
             else:
                 declare = declaration_path(path) if declaration_exists(path) else None
 
+        nothing = FileNotFoundError(
+            f"'{path}' has no channels and no sequence sub-directories to "
+            f"initialise. Point init at a sequence or a dataset root."
+        )
         if role == "sequence":
             if not config_exists(path):
                 _warn_unread_groups(path, declare)
-            AsyncLayoutDataset.init(
-                path, overwrite=overwrite, merge=merge, declare=declare
-            )
+            try:
+                AsyncLayoutDataset.init(
+                    path, overwrite=overwrite, merge=merge, declare=declare
+                )
+            except NoNewChannels:
+                # Loading through an external declaration leaves an empty
+                # registry: that is no channel, not an up-to-date one.
+                if read_config(path).get("channels") or any(
+                    True for _ in _declarations(path, declare)
+                ):
+                    raise
+                raise nothing from None
             return path / CONFIG_DIR / CHANNELS_FILE
 
         seq_dirs, _ = sequence_dirs(path, declare)
         if not seq_dirs:
-            raise FileNotFoundError(
-                f"'{path}' has no channels and no sequence sub-directories to "
-                f"initialise. Point init at a sequence or a dataset root."
-            )
+            raise nothing
         for d in seq_dirs:
             try:
                 AsyncLayoutDataset.init(
