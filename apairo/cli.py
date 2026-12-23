@@ -1422,17 +1422,25 @@ def cmd_export(args: argparse.Namespace) -> int:
     if not src.is_dir():
         print(f"Not a directory: {src}", file=sys.stderr)
         return 2
+    refusal = (
+        "`apairo export` covers the RawDataset family only (folders of channel "
+        "directories); a profiled dataset's own layout (SemanticKITTI, Rellis-3D, "
+        "GOOSE) is not exported."
+    )
     try:
+        # Read as a RawDataset, a profiled layout fails on whatever it lacks
+        # first (a clock), which is not the reason.
+        cls = find_dataset(read_manifest(src).get("class"))
+        if cls is not None and issubclass(cls, ProfiledDataset):
+            print(f"export failed: {refusal}", file=sys.stderr)
+            return 1
         ds: Any = RawDataset(src, keys=args.keys or None, declare=args.declare)
         if args.sequences:
             ds = ds.filter_sequences(args.sequences)
         out = ds.export(args.dest, overwrite=args.overwrite, link=args.link)
     except KeysEmptyError:
         print(
-            f"export failed: no channel to export under '{src}'. `apairo export` "
-            f"covers the RawDataset family only (folders of channel directories); "
-            f"a profiled dataset's own layout (SemanticKITTI, Rellis-3D, GOOSE) "
-            f"is not exported.",
+            f"export failed: no channel to export under '{src}'. {refusal}",
             file=sys.stderr,
         )
         return 1
