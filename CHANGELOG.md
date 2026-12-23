@@ -80,6 +80,20 @@ All notable changes to apairo are documented here. The format is based on
   reference. The snippets of `README.md`
   and `docs/` now run in the test suite.
 
+### Registration, frame counts and repeats (2026-12-23)
+
+- `register_channel()` and `ChannelWriter` on a sequence never opened before
+  register its raw channels too. The registry held the new channel alone, and
+  the raw ones no longer loaded. A channel asked for that is on disk but not
+  registered is named, instead of a bare `KeyError`; `apairo init` adds it.
+- `apairo status` and `check` no longer count the suffixed variants
+  (`0_intensity.npy`) as frames of a channel read by a `key` or `order` regex.
+- `inference()` keeps a `repeat()` on its own data when a later `filter` or
+  `join` picks frames by position (`IndexError`, or a length error). `.on()`
+  still drops it.
+- `apairo export` refuses a profiled dataset by that name, whatever its layout
+  lacks as a `RawDataset`.
+
 ### From the review of the chain and the views (2026-12-23)
 
 Behaviour changes, where the old result was empty, or an error at the first

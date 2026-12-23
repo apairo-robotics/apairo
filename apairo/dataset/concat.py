@@ -234,6 +234,17 @@ class ConcatDataset(AbstractDataset):
         )
 
 
+class _Repeated(ConcatDataset):
+    """``repeat()`` as :meth:`~AbstractDataset.inference` replays it, for the
+    frames picked or paired by position after it. The copies are one dataset,
+    so a sample keeps every channel: a concatenation would drop those a step
+    publishes, which inference() may be asked for."""
+
+    def _load(self, idx: int) -> Sample:
+        ds_idx, offset = self._dataset_idx_and_offset(idx)
+        return self.datasets[ds_idx][idx - offset]
+
+
 class SynchronizedSequences(ConcatDataset):
     """The synchronized views of a root's sequences, one after the other --
     what ``synchronize`` returns on a root. Each sequence keeps its own clock;

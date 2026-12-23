@@ -254,6 +254,69 @@ def test_cache_and_repeat_are_removed(train):
     assert {e.item for e in view.summary.removed} >= {"cache", "repeat"}
 
 
+# Frames chosen or paired by position after a repeat() count the repeated ones.
+# Each case: the dataset, the outputs, and the same without repeat and filters.
+_AFTER_REPEAT = {
+    "filter": (
+        lambda ds: ds.repeat(2).filter(range(len(ds) + 2)),
+        ["pred"],
+        lambda ds: ds,
+    ),
+    "predicate": (
+        lambda ds: ds.repeat(2).filter(lambda s: s.data["lidar"].sum() > 0),
+        ["pred"],
+        lambda ds: ds,
+    ),
+    "filter after a window": (
+        lambda ds: (
+            ds.repeat(2).window(size=2, reduce=Stack()).filter(range(2 * len(ds) - 2))
+        ),
+        ["lidar"],
+        lambda ds: ds.window(size=2, reduce=Stack()),
+    ),
+    "join": (
+        lambda ds: ds.repeat(2).select(["lidar"]).join(ds.concat(ds).select(["gt"])),
+        ["lidar", "gt"],
+        lambda ds: ds,
+    ),
+    "join of repeats": (
+        lambda ds: ds.select(["lidar"]).repeat(2).join(ds.select(["gt"]).repeat(2)),
+        ["lidar", "gt"],
+        lambda ds: ds,
+    ),
+}
+
+
+def _frames(ds, keys):
+    return [{k: np.asarray(s.data[k]).tolist() for k in keys} for s in ds]
+
+
+@pytest.mark.parametrize(
+    "build, outputs, plain", _AFTER_REPEAT.values(), ids=_AFTER_REPEAT
+)
+def test_a_repeat_that_positions_rely_on_is_replayed(train, build, outputs, plain):
+    ds = build(train)
+    view = ds.inference(outputs)
+    assert len(view) == len(ds)
+    # the values of the frames the dataset shows, repeated ones included
+    once = _frames(plain(train).inference(outputs), outputs)
+    assert _frames(view, outputs) == (once + once)[: len(ds)]
+    assert "repeat" not in {e.item for e in view.summary.removed}
+    assert "repeat" in {e.item for e in view.summary.flags}
+    # and a second reading of the view's recipe replays it again
+    assert _frames(view.inference(outputs), outputs) == _frames(view, outputs)
+
+
+@pytest.mark.parametrize(
+    "build, outputs, plain", _AFTER_REPEAT.values(), ids=_AFTER_REPEAT
+)
+def test_on_drops_a_repeat_that_positions_relied_on(train, build, outputs, plain):
+    view = build(train).inference(outputs)
+    source = _stream(offset=100.0)
+    expected = plain(train).inference(outputs).on(source)
+    assert _frames(view.on(source), outputs) == _frames(expected, outputs)
+
+
 def test_augmentation_before_a_cache_is_seen():
     ds = _stream().synchronize(reference="lidar")
     ds = ds.transform("lidar", Shift(), in_place=False).cache()

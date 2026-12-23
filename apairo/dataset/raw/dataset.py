@@ -378,6 +378,43 @@ class RawDataset(RootSequenceMixin, AsyncLayoutDataset, ConfigurableDataset):
     # ------------------------------------------------------------------ init
 
     @classmethod
+    def register_channel(
+        cls,
+        sequence_dir: str | Path,
+        key: str,
+        loader: str,
+        *,
+        timestamps_from: str | None = None,
+        sources: list[str] | None = None,
+        recipe: str | None = None,
+        frame_order: int | None = None,
+    ) -> None:
+        """:meth:`ConfigurableDataset.register_channel`, on a sequence that may
+        never have been opened: see :meth:`_seed_registry`."""
+        cls._seed_registry(sequence_dir)
+        super().register_channel(
+            sequence_dir,
+            key,
+            loader,
+            timestamps_from=timestamps_from,
+            sources=sources,
+            recipe=recipe,
+            frame_order=frame_order,
+        )
+
+    @classmethod
+    def _seed_registry(cls, sequence_dir: str | Path) -> None:
+        """Before a first registration, write the registry that opening would
+        write. ``channels.yaml`` is the whole list of what loading opens: made
+        of the registered channel alone, it would hide the raw ones."""
+        path = Path(sequence_dir)
+        if config_exists(path) or not path.is_dir():
+            return
+        ds = object.__new__(cls)  # not opened: it may hold no data yet
+        ds._declare_base = inherited_declaration(path)
+        ds._load_or_create_config(path)
+
+    @classmethod
     def init(  # type: ignore[override]  # root-aware variant, intentionally different keywords
         cls,
         directory: str | Path,

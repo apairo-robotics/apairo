@@ -1,10 +1,13 @@
 """Tests for the ``apairo`` CLI (init + status)."""
 
 import json
+import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+import apairo
 from apairo.cli import main
 from apairo.core.config import config_exists, read_config
 
@@ -1060,3 +1063,19 @@ def test_declare_quotes_names_yaml_reads_as_non_strings(tmp_path):
     channels = yaml.safe_load(text)["channels"]
     assert set(channels) == {"0", "2011_09_26", "yes", "caméra", "lidar"}
     assert set(RawDataset(seq).keys) == set(channels)
+
+
+@pytest.mark.parametrize(
+    "fixture, cls",
+    [("mini_goose", "Goose3DDataset"), ("mini_rellis", "Rellis3DDataset")],
+)
+def test_export_on_a_profiled_dataset_says_it_is_not_covered(
+    tmp_path, capsys, fixture, cls
+):
+    root = tmp_path / "root"
+    shutil.copytree(Path(__file__).parents[1] / "assets" / fixture, root)
+    getattr(apairo, cls)(root)  # records its class in .apairo/dataset.yaml
+
+    assert _run(["export", str(root), str(tmp_path / "out")]) == 1
+    assert "RawDataset family only" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
