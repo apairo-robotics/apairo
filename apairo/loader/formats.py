@@ -13,8 +13,15 @@ from apairo.core.config import KEY_UNITS
 from apairo.core.formats import Facts, Format
 from apairo.core.keys import epoch_unit, parse_column_key
 from apairo.core.naming import is_frame_file
+from apairo.core.utils.exceptions import FileExtensionError
 from apairo.loader.bin_loader import BINLoader
-from apairo.loader.csv_loader import CSVLoader, looks_like_table, scan_table
+from apairo.loader.csv_loader import (
+    CSVLoader,
+    looks_like_table,
+    scan_table,
+    subnormal_lines,
+    subnormal_report,
+)
 from apairo.loader.hdf5_loader import EXTENSIONS as HDF5_EXTENSIONS
 from apairo.loader.hdf5_loader import Hdf5ArrayLoader, locate
 from apairo.loader.img_loader import IMGLoader
@@ -287,7 +294,29 @@ class CsvFormat(Format):
         tokens = getattr(loader, "key_tokens", None)
         if tokens is None:
             raise ValueError(f"{label}: the table was opened without its key column.")
-        return parse_column_key(tokens, spec, label=label)
+        try:
+            return parse_column_key(tokens, spec, label=label)
+        except ValueError as exc:
+            for row, token in enumerate(tokens):
+                try:
+                    float(token)
+                except ValueError:
+                    raise ValueError(
+                        f"{loader.path}:{loader.line_of(row)}: non-numeric key cell "
+                        f"{token!r}."
+                    ) from exc
+            raise
+
+    def sample_issues(self, key: str, directory: Path, files: list[str]) -> list[str]:
+        # The whole table is searched, not a sample: a few bad lines are anywhere.
+        try:
+            path = CSVLoader._locate(directory, files[0] if files else None)
+            found = subnormal_lines(path)
+        except (OSError, FileExtensionError):
+            return []  # loading says why
+        if found is None:
+            return []
+        return [f"channel '{key}': {subnormal_report(path, *found)}"]
 
     def facts(
         self, directory: Path, meta: dict, files: list[str] | None = None
@@ -331,6 +360,13 @@ class CsvFormat(Format):
             data = CSVLoader(table.parent, file=table.name)
         except Exception:
             return [homework]
+        note = (
+            [
+                f"    # text column(s) not read: {', '.join(map(repr, data.ignored_columns))}"
+            ]
+            if data.ignored_columns
+            else []
+        )
         names = data.columns or []
         # `rostopic echo -p` heads its clock `%time`; a ROS field is dotted.
         candidates = [
@@ -339,11 +375,11 @@ class CsvFormat(Format):
             if n.lstrip("%# ").lower().rsplit(".", 1)[-1] in _CLOCK_COLUMNS
         ]
         if not candidates:
-            return [homework]
+            return [*note, homework]
         i = candidates[0]
         values = data.array[:1000, i]
         if values.size == 0 or (values.size > 1 and np.any(np.diff(values) < 0)):
-            return [homework]
+            return [*note, homework]
         digits, unit = epoch_unit(float(values[0]))
         column = (
             names[i]
@@ -352,12 +388,14 @@ class CsvFormat(Format):
         )
         if unit is None:
             return [
+                *note,
                 f"    key: {{column: {column}}}"
-                f"   # clock column '{names[i]}', seconds assumed -- verify"
+                f"   # clock column '{names[i]}', seconds assumed -- verify",
             ]
         return [
+            *note,
             f"    key: {{column: {column}, units: [{unit}]}}"
-            f"   # {digits}-digit epoch in column '{names[i]}' -- verify"
+            f"   # {digits}-digit epoch in column '{names[i]}' -- verify",
         ]
 
     def validate(self, key: str, meta: dict, storage_dir: Path) -> list[str]:

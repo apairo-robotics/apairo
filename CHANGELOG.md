@@ -197,6 +197,20 @@ files are deleted.
 
 Each comes with a test built from the case that hit it.
 
+- The `csv` format reads a table with a text column beside its numeric ones (not
+  read; named in a warning, in `declare`'s scaffold and in
+  `CSVLoader.ignored_columns`) and a table whose rows end with a comma. A
+  headerless table with trailing commas no longer loses its first row to the
+  header.
+- A malformed `csv` line (non-numeric or empty cell, bad clock cell, bytes that
+  are not UTF-8) is reported with its file and line. Lines holding subnormal
+  values (uninitialised memory) are warned about on load and listed by `status`
+  and `check`; the values are unchanged.
+- `apairo status` no longer gives the number of files of a directory as the
+  frame count of an unreadable table; it shows `-`.
+- `Format.sample_issues` is now also called for a stacked format, with the
+  channel's `array_file` or nothing.
+
 - `apairo check` no longer reports a `sources` / `timestamps_from` entry that
   names a channel declared through `--declare` or an alias, nor a `key: {file:
   timestamps.txt}` as overriding the timestamps file. `verify_config` takes an
