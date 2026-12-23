@@ -129,6 +129,14 @@ class CachedDataset(AbstractDataset):
         state.pop("_upstream_pipelines", None)
         return state
 
+    def _branch(self) -> AbstractDataset:
+        # A copy goes through __getstate__, but this one stays in the process.
+        clone = super()._branch()
+        for name in ("_op", "_upstream_pipelines"):
+            if name in self.__dict__:
+                clone.__dict__[name] = self.__dict__[name]
+        return clone
+
     def __len__(self) -> int:
         return len(self._cache)
 

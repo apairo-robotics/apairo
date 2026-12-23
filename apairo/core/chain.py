@@ -24,6 +24,7 @@ The result is a :class:`InferenceView`, a dataset like any other, with a
 from __future__ import annotations
 
 import inspect
+import json
 import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from apairo.core._ops import Op
 from apairo.core.abstract_dataset import (
     AbstractDataset,
     _ChannelStep,
@@ -55,6 +57,9 @@ __all__ = [
 _FILTERS = frozenset({"filter", "filter_sequences", "filter_split"})
 # Dropped wherever the chain runs: they change speed or epoch length, not values.
 _PASSTHROUGH = frozenset({"cache", "repeat"})
+# Nodes that keep the channels their dataset lists: a source; a cache, which
+# lists what it stored; a concat, which keeps those its datasets share.
+_KEYED = frozenset({None, "cache", "concat"})
 _CAUSAL_STRATEGIES = frozenset({"previous", "latest"})
 
 Channels = frozenset[str] | None  # None: any channel (unknown)
@@ -255,10 +260,12 @@ class _Node:
     drop: set[str]
     label: str
     dataset: AbstractDataset | None = None  # the live source, on capture
-    keys: list[str] | None = None  # a source's channels
+    keys: list[str] | None = None  # the channels it lists, for _KEYED ones
     indices: np.ndarray | None = None  # a filter's kept frames
     opaque: bool = False  # a view built directly: its upstream is unknown
     required: Channels = None  # after pruning: what it must provide (None: any)
+    source_id: int = 0  # a source's dataset: two states of one are one source
+    ignored: list[str] = field(default_factory=list)  # steps synchronize() skips
 
 
 def _looks_like_view(ds: AbstractDataset) -> bool:
@@ -272,6 +279,14 @@ def _resolved_reference(ds: AbstractDataset) -> str | None:
     return ref if isinstance(ref, str) else None
 
 
+def _own_steps(ds: AbstractDataset) -> tuple[list, set[str]]:
+    """The steps registered on *ds* itself, and the channels they drop."""
+    return (
+        list(getattr(ds, "_pipeline", []) or []),
+        set(getattr(ds, "_drop_keys", set()) or set()),
+    )
+
+
 def _pipelines_behind(ds: AbstractDataset) -> dict[int, tuple[list, set[str]]]:
     """The steps and dropped channels of *ds* and every dataset it came from,
     as they are now. cache() keeps them: what it stored has no later step."""
@@ -281,77 +296,116 @@ def _pipelines_behind(ds: AbstractDataset) -> dict[int, tuple[list, set[str]]]:
         d = todo.pop()
         if id(d) in out:
             continue
-        out[id(d)] = (
-            list(getattr(d, "_pipeline", []) or []),
-            set(getattr(d, "_drop_keys", set()) or set()),
-        )
+        out[id(d)] = _own_steps(d)
+        if isinstance(d, InferenceView):
+            todo.append(d._inner)
         op = getattr(d, "_op", None)
         if op is not None:
             todo.extend(op.inputs)
     return out
 
 
-def _capture(
-    ds: AbstractDataset,
-    memo: dict[int, _Node],
-    frozen: dict[int, tuple[list, set[str]]] | None = None,
-) -> _Node:
-    """The recipe that produced *ds*, sharing nodes the chain shares.
+class _Capture:
+    """Reads a dataset's recipe, sharing the nodes the chain shares.
 
-    *frozen* holds the steps a cache() stored for the datasets behind it:
-    they replace the current ones, which may have grown since.
+    One dataset gives several nodes when it is reached in several states: as
+    it is now, and as a cache() stored it before a step was added in place.
+    A node is thus identified by the dataset, its steps and its inputs.
     """
-    if id(ds) in memo:
-        return memo[id(ds)]
-    if isinstance(ds, InferenceView):
-        node = _capture(ds._inner, memo, frozen)
-        # The steps registered on the view itself apply after its outputs.
-        steps = list(getattr(ds, "_pipeline", []) or [])
-        drop = set(getattr(ds, "_drop_keys", set()) or set())
-        node = _Node("select", [node], (list(ds.outputs),), {}, steps, drop, "select")
-        memo[id(ds)] = node
-        return node
-    op = getattr(ds, "_op", None)
-    steps = list(getattr(ds, "_pipeline", []) or [])
-    drop = set(getattr(ds, "_drop_keys", set()) or set())
-    if frozen and id(ds) in frozen:
-        steps, drop = list(frozen[id(ds)][0]), set(frozen[id(ds)][1])
-    if op is not None and op.name == "cache":
-        # What the cache stored is fixed: its ancestors keep the steps they
-        # had when cache() ran, whatever was registered on them since.
-        frozen = {**(frozen or {}), **getattr(ds, "_upstream_pipelines", {})}
-    if op is None:
-        node = _Node(
-            None,
-            [],
-            (),
-            {},
-            steps,
-            drop,
-            type(ds).__name__,
-            dataset=ds,
-            keys=list(ds.keys),
-            opaque=_looks_like_view(ds),
-        )
-    else:
+
+    def __init__(self) -> None:
+        # The frozen steps are kept beside each node, so their ids stay unique.
+        self._visited: dict[tuple, tuple[_Node, dict | None]] = {}
+        self._nodes: dict[tuple, _Node] = {}
+
+    def node(
+        self,
+        ds: AbstractDataset,
+        frozen: dict[int, tuple[list, set[str]]] | None = None,
+        stored: bool = False,
+    ) -> _Node:
+        """The recipe that produced *ds*.
+
+        *frozen* holds the steps a cache() stored for the datasets behind it:
+        they replace the current ones, which may have grown since. *stored*
+        leaves the steps of *ds* itself out: its consumer reads the stored
+        channels.
+        """
+        visit = (id(ds), id(frozen), stored)
+        if visit not in self._visited:
+            self._visited[visit] = (self._read(ds, frozen, stored), frozen)
+        return self._visited[visit][0]
+
+    def _read(self, ds: AbstractDataset, frozen: dict | None, stored: bool) -> _Node:
+        def steps_of(d: AbstractDataset) -> tuple[list, set[str]]:
+            return frozen[id(d)] if frozen and id(d) in frozen else _own_steps(d)
+
+        steps, drop = ([], set()) if stored else steps_of(ds)
+        if isinstance(ds, InferenceView):
+            # The steps registered on the view itself apply after its outputs.
+            node = _Node(
+                "select",
+                [self.node(ds._inner, frozen)],
+                (list(ds._outputs),),
+                {},
+                steps,
+                drop,
+                "select",
+            )
+            return self._shared(ds, node)
+        op = getattr(ds, "_op", None)
+        if op is None:
+            node = _Node(
+                None,
+                [],
+                (),
+                {},
+                steps,
+                drop,
+                type(ds).__name__,
+                dataset=ds,
+                source_id=id(ds),
+                keys=list(ds.keys),
+                opaque=_looks_like_view(ds),
+            )
+            return self._shared(ds, node)
+        if op.name == "cache":
+            # What the cache stored is fixed: its ancestors keep the steps they
+            # had when cache() ran, whatever was registered on them since.
+            frozen = {**(frozen or {}), **getattr(ds, "_upstream_pipelines", {})}
         kwargs = dict(op.kwargs)
+        ignored: list[str] = []
         if op.name == "synchronize":
             kwargs = _bind(op, "synchronize")
             if kwargs.get("reference") is None:
                 kwargs["reference"] = _resolved_reference(ds)
                 kwargs["_reference_resolved"] = True
+            ignored = [_name(step) for step in steps_of(op.inputs[0])[0]]
         node = _Node(
             op.name,
-            [_capture(i, memo, frozen) for i in op.inputs],
+            # synchronize() reads the stored channels: the steps registered on
+            # its input before it are not part of the chain.
+            [self.node(i, frozen, op.name == "synchronize") for i in op.inputs],
             op.args,
             kwargs,
             steps,
             drop,
             op.name,
+            keys=list(ds.keys) if op.name in _KEYED else None,
             indices=getattr(ds, "indices", None) if op.name in _FILTERS else None,
+            ignored=ignored,
         )
-    memo[id(ds)] = node
-    return node
+        return self._shared(ds, node)
+
+    def _shared(self, ds: AbstractDataset, node: _Node) -> _Node:
+        """The node already read for *ds* in this state, else *node*."""
+        state = (
+            id(ds),
+            tuple(map(id, node.steps)),
+            frozenset(node.drop),
+            tuple(map(id, node.inputs)),
+        )
+        return self._nodes.setdefault(state, node)
 
 
 def _bind(op: Any, name: str) -> dict:
@@ -381,6 +435,11 @@ def _topological(final: _Node) -> list[_Node]:
 
 def _sources(final: _Node) -> list[_Node]:
     return [n for n in _topological(final) if n.op is None]
+
+
+def _source_ids(final: _Node) -> set[int]:
+    """The distinct datasets the recipe starts from."""
+    return {n.source_id for n in _sources(final)}
 
 
 def _union(a: Channels, b: Channels) -> Channels:
@@ -452,6 +511,33 @@ def _prune(final: _Node, outputs: list[str], report: list[SummaryEntry]) -> _Nod
         local.reverse()
         per_node[id(node)] = local
 
+        for label in reversed(node.ignored):
+            local.insert(
+                0,
+                SummaryEntry(
+                    node.inputs[0].label,
+                    label,
+                    "removed",
+                    "registered before synchronize, which reads the stored channels",
+                ),
+            )
+        args, kwargs = node.args, node.kwargs
+        if node.op == "select":
+            # A channel pruned upstream, or that a source need not have, must
+            # not be selected either.
+            selected = _param(node, "keys", 0, [])
+            args, kwargs = ([k for k in selected if need is None or k in need],), {}
+        keys = node.keys
+        if node.op == "concat":
+            have = [_provides(i) for i in node.inputs]
+            read = _needed_by_op(node, need, 0, [])
+            keys = [
+                k
+                for k in node.keys or []
+                if (read is None or k in read)
+                and all(h is None or k in h for h in have)
+            ]
+
         for i, inp in enumerate(node.inputs):
             need_in = _needed_by_op(node, need, i, local)
             required[id(inp)] = (
@@ -462,16 +548,17 @@ def _prune(final: _Node, outputs: list[str], report: list[SummaryEntry]) -> _Nod
         pruned[id(node)] = _Node(
             node.op,
             [],
-            node.args,
-            node.kwargs,
+            args,
+            kwargs,
             kept,
             {k for k in node.drop if any(_writes(s, k) for s in kept)},
             node.label,
             dataset=node.dataset,
-            keys=node.keys,
+            keys=keys,
             indices=node.indices,
             opaque=node.opaque,
             required=need if node.op is None else provided,
+            source_id=node.source_id,
         )
 
     for node in order:
@@ -516,6 +603,16 @@ def _needed_by_op(
         if need is None or not isinstance(ref, str):
             return None
         return need | {ref}
+    if need is None:
+        return None
+    if node.op == "join":
+        # Each input is asked for what it provides: another one has the rest.
+        provided = _provides(node.inputs[i])
+        return need if provided is None else need & provided
+    if node.op == "concat":
+        # concat() needs a channel its datasets share, even if none is read.
+        shared = _keys_of(node)
+        return need if need & shared else need | frozenset(sorted(shared)[:1])
     return need
 
 
@@ -593,9 +690,7 @@ def _flag_ops(final: _Node, report: list[SummaryEntry]) -> None:
             )
         elif node.op == "join":
             for inp in node.inputs[1:]:
-                if not set(map(id, _sources(inp))) & set(
-                    map(id, _sources(node.inputs[0]))
-                ):
+                if not _source_ids(inp) & _source_ids(node.inputs[0]):
                     report.append(
                         SummaryEntry(
                             "join",
@@ -641,6 +736,48 @@ def _non_causal(method: Any) -> list[tuple[str, str]]:
 # ------------------------------------------------------------------ replay
 
 
+def _keep_channels(ds: AbstractDataset, keep: frozenset[str]) -> None:
+    """Restrict a view on() just built to *keep*: on a root, each sequence's
+    view too, which otherwise reads every channel of its frames."""
+    for child in getattr(ds, "datasets", ()):
+        _keep_channels(child, keep)
+    ds.keys = [k for k in ds.keys if k in keep]
+
+
+def _value_id(value: Any) -> str:
+    """What identifies *value* in a chain: its declaration, so that two copies
+    are one (after a reload, say), or the object when it has none."""
+    from apairo.core.chain_io import ChainDeclarationError, _encode
+
+    try:
+        return json.dumps(_encode(value, ""), sort_keys=True)
+    except (ChainDeclarationError, RecursionError):
+        return f"{type(value).__name__} at {id(value)}"
+
+
+def _replayed(node: _Node, memo: dict[int, tuple]) -> tuple:
+    """What on() runs for *node*, as a value: equal for two nodes that give
+    the same frames on a new source, where filters, caches and repeats are
+    dropped."""
+    if id(node) not in memo:
+        ins = tuple(_replayed(i, memo) for i in node.inputs)
+        if node.op is None:
+            run: tuple = ("source", node.source_id)
+        elif node.op in _FILTERS | _PASSTHROUGH:
+            run = ins[0]
+        elif node.op == "concat" and len(set(ins)) == 1:
+            run = ins[0]
+        else:
+            args = tuple(map(_value_id, node.args))
+            kwargs = tuple(sorted((k, _value_id(v)) for k, v in node.kwargs.items()))
+            run = (node.op, ins, args, kwargs)
+        if node.steps:
+            steps = tuple(map(_value_id, node.steps))
+            run = ("steps", run, steps, tuple(sorted(node.drop)))
+        memo[id(node)] = run
+    return memo[id(node)]
+
+
 def _build(
     node: _Node,
     sources: dict[int, AbstractDataset],
@@ -661,6 +798,11 @@ def _build(
         return out
 
     ins = [_build(i, sources, deploy, memo) for i in node.inputs]
+    if node.op == "concat" and not deploy:
+        # concat() keeps the channels its datasets list. Pruned, they may no
+        # longer list one they still give: published before a cache that is
+        # gone, or written over by a step that does not read it.
+        ins = [i.select(node.keys or []) if i.is_synchronous else i for i in ins]
     if node.op in _FILTERS:
         if deploy:
             built = ins[0]
@@ -668,16 +810,33 @@ def _build(
             from apairo.core.filtered_view import FilteredView
 
             built = FilteredView(ins[0], node.indices)
+            # the call it stands for, so a chain read from it goes on upstream
+            built._op = Op(node.op, (ins[0],), node.args, node.kwargs)
     elif node.op in _PASSTHROUGH:
+        built = ins[0]
+    elif node.op == "concat" and deploy:
+        # Without their filters, parts of one recording are that recording:
+        # once is enough, as for repeat().
+        runs: dict[int, tuple] = {}
+        if len({_replayed(i, runs) for i in node.inputs}) > 1:
+            raise ValueError(
+                "The chain concatenates datasets made from one source by "
+                "different steps, so on() would give each frame of the new "
+                "source once per variant. Run inference() on the one to deploy."
+            )
         built = ins[0]
     elif node.op == "synchronize":
         kwargs = {k: v for k, v in node.kwargs.items() if not k.startswith("_")}
-        keep = node.inputs[0].required
+        # An unknown need (an opaque step) is every channel the original had.
+        read = node.inputs[0]
+        keep = (
+            read.required if read.required is not None else frozenset(read.keys or ())
+        )
         if not deploy and node.kwargs.get("_reference_resolved"):
             # On its own data the view keeps the original call: each
             # sequence picks its own reference. The frozen one is for on().
             kwargs["reference"] = None
-        if deploy and keep is not None:
+        if deploy:
             kwargs = _only_needed(kwargs, list(ins[0].keys), keep)
         with warnings.catch_warnings():
             # Replaying reproduces the original call, whose warning (steps
@@ -691,12 +850,12 @@ def _build(
             )
             warnings.filterwarnings("ignore", message="Channel .* is not in method=")
             built = ins[0].synchronize(**kwargs)
+        if deploy:
+            _keep_channels(built, keep)  # a fresh view
     else:
         method = getattr(ins[0], node.op)
         built = method(*ins[1:], *node.args, **node.kwargs)
 
-    if node.op == "synchronize" and deploy and keep is not None:
-        built.keys = [k for k in built.keys if k in keep]  # a fresh view
     out = built._branch()
     out._pipeline = list(getattr(built, "_pipeline", []) or []) + list(node.steps)
     out._drop_keys = set(getattr(built, "_drop_keys", set()) or set()) | node.drop
@@ -738,16 +897,34 @@ def _provides(node: _Node) -> Channels:
         for i in node.inputs:
             have = _union(have, _provides(i))
     elif node.op == "concat":
-        parts = [_provides(i) for i in node.inputs]
-        have = None if any(p is None for p in parts) else frozenset.intersection(*parts)  # type: ignore[arg-type]
+        # concat() projects on its datasets' common keys, which do not list
+        # what their steps publish.
+        have = _keys_of(node)
+    elif node.op == "cache":
+        have = _keys_of(node) | (_provides(node.inputs[0]) or frozenset())
     elif node.op == "window":
         _, writes = _io(_param(node, "reduce", 2))
         have = _union(_provides(node.inputs[0]), writes)
     else:
         have = _provides(node.inputs[0])
     for step in node.steps:
-        have = _union(have, step_io(step)[1])
-    return have
+        kept, _ = _strip_training(step)
+        if kept is not None:
+            have = _union(have, step_io(kept)[1])
+    return None if have is None else have - node.drop
+
+
+def _keys_of(node: _Node) -> frozenset[str]:
+    """The ``keys`` of the dataset *node* stands for. Unlike its samples, they
+    leave out what its steps publish."""
+    if node.op in _KEYED:
+        return frozenset(node.keys or [])
+    if node.op == "select":
+        return frozenset(_param(node, "keys", 0, []))
+    keys = [_keys_of(i) for i in node.inputs]
+    if node.op == "join":
+        return frozenset().union(*keys)
+    return keys[0]
 
 
 # -------------------------------------------------------------------- chain
@@ -776,7 +953,7 @@ class Chain:
     @property
     def sources(self) -> list[str]:
         """The class names of the sources the chain was built on."""
-        return [s.label for s in _sources(self._final)]
+        return list({s.source_id: s.label for s in _sources(self._final)}.values())
 
     @property
     def reference(self) -> str | None:
@@ -809,8 +986,11 @@ class Chain:
 
     def channels_needed(self) -> list[str] | None:
         """The channels a new source must provide; ``None`` when unknown."""
-        (src,) = _sources(self._final)
-        return sorted(src.required) if src.required is not None else src.keys
+        (_,) = _source_ids(self._final)
+        needed: Channels = frozenset()
+        for src in _sources(self._final):
+            needed = _union(needed, src.required)
+        return sorted(needed) if needed is not None else src.keys
 
     def on(self, source: AbstractDataset) -> InferenceView:
         """Run the chain on *source* instead of the data it was built on.
@@ -821,7 +1001,9 @@ class Chain:
         ``window`` with the same reducer -- and the steps registered on the
         original source are registered on *source*. Frame filters, caches and
         repeats are dropped: they selected or repeated frames of the original
-        data.
+        data. So is a ``concat`` of parts of one dataset
+        (``ds.filter(a).concat(ds.filter(b))``), the same chain once its
+        filters are gone.
 
         ``synchronize`` sees *source* as if it held :meth:`channels_needed`
         only, as a live source subscribed to them does: a channel the chain
@@ -832,18 +1014,19 @@ class Chain:
 
         Raises:
             ValueError: If the chain has several sources (``join`` with a
-                second dataset, ``concat``), was built on a view whose
-                upstream is unknown, or *source* lacks a channel.
+                second dataset, ``concat``) or concatenates variants of one,
+                was built on a view whose upstream is unknown, or *source*
+                lacks a channel.
         """
-        sources = _sources(self._final)
-        if len(sources) != 1:
+        if len(self.sources) != 1:
             raise ValueError(
                 f"on() replaces the one source of a chain; this chain has "
-                f"{len(sources)} ({', '.join(s.label for s in sources)}), through "
+                f"{len(self.sources)} ({', '.join(self.sources)}), through "
                 f"join() or concat(). Run each branch's chain on its own source "
                 f"and join the results."
             )
-        (src,) = sources
+        sources = _sources(self._final)
+        src = sources[0]
         if src.opaque:
             raise ValueError(
                 f"The chain starts at a {src.label} built directly, not through a "
@@ -867,7 +1050,9 @@ class Chain:
                 f"{sorted(source.keys)}). Name the source's channels as the "
                 f"training data's, e.g. a topic mapping."
             )
-        inner = _build(self._final, {id(src): source}, deploy=True, memo={})
+        inner = _build(
+            self._final, {id(s): source for s in sources}, deploy=True, memo={}
+        )
         return InferenceView(inner, self._outputs, self)
 
     def save(self, path: str | Path) -> Path:
@@ -894,15 +1079,17 @@ def inference(
     outputs = [outputs] if isinstance(outputs, str) else list(outputs)
     if not outputs:
         raise ValueError("inference() needs at least one output channel.")
-    captured = _capture(ds, {})
+    captured = _Capture().node(ds)
     have = _provides(captured)
-    if have is not None:
-        unknown = [o for o in outputs if o not in have]
-        if unknown:
-            raise ValueError(
-                f"inference(outputs=...) names channels the chain does not "
-                f"produce: {unknown}. Available: {sorted(have)}."
-            )
+    unknown = [
+        o for o in outputs if o in captured.drop or (have is not None and o not in have)
+    ]
+    if unknown:
+        available = "" if have is None else f" Available: {sorted(have)}."
+        raise ValueError(
+            f"inference(outputs=...) names channels the chain does not "
+            f"produce: {unknown}.{available}"
+        )
     entries: list[SummaryEntry] = []
     final = _prune(captured, outputs, entries)
     _flag_ops(final, entries)
@@ -941,7 +1128,16 @@ class InferenceView(AbstractDataset):
 
     @property
     def outputs(self) -> list[str]:
-        return list(self._outputs)
+        """The channels of the samples: those asked of inference(), and those
+        published since by steps registered on the view (which its ``keys``
+        leave out, as on any dataset)."""
+        steps, drop = _own_steps(self)
+        out = dict.fromkeys(self._outputs)
+        for step in steps:
+            kept, _ = _strip_training(step)
+            if kept is not None:
+                out.update(dict.fromkeys(sorted(step_io(kept)[1] or ())))
+        return [k for k in out if k not in drop]
 
     @property
     def keys(self) -> list[str]:
@@ -961,7 +1157,7 @@ class InferenceView(AbstractDataset):
         # Steps registered on the view itself came after the chain was
         # built: read it again so on() and save() carry them.
         if getattr(self, "_pipeline", None) or getattr(self, "_drop_keys", None):
-            return inference(self, self._outputs).chain
+            return inference(self, self.outputs).chain
         return self._chain
 
     @property
@@ -1016,6 +1212,6 @@ class InferenceView(AbstractDataset):
 
     def __repr__(self) -> str:
         return (
-            f"InferenceView(n={len(self)}, outputs={self._outputs}, "
+            f"InferenceView(n={len(self)}, outputs={self.outputs}, "
             f"sources={self._chain.sources})"
         )

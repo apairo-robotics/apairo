@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from apairo.core import AbstractDataset, Compose, Sample
-from apairo.core.chain import InferenceView, step_io
+from apairo.core.chain import InferenceView, load_chain, step_io
 from apairo.core.filtered_view import FilteredView
 from apairo.core.interpolator import Interpolator
 from apairo.dataset.raw import RawDataset
@@ -602,3 +602,251 @@ def test_window_reducer_output_is_not_a_channel_to_read():
     deployed = view.inference(["mean"])
     assert deployed.chain.channels_needed() == ["lidar"]
     assert len(deployed.on(source())) == len(view)
+
+
+# ------------------------------------------------------- review of 2026-12-23
+
+
+def neg(x):
+    return -x
+
+
+def inc(x):
+    return x + 1
+
+
+def _sync(n: int = 6) -> AbstractDataset:
+    return _stream(n).synchronize(reference="lidar", method={"pose": "nearest"})
+
+
+def _firsts(ds, key="lidar"):
+    return [float(np.ravel(ds[i].data[key])[0]) for i in range(len(ds))]
+
+
+RAMP = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _sync().select(["lidar", "pose"]),
+        lambda: _sync().inference(["lidar", "pose"]),
+        lambda: _sync().inference(["lidar", "pose"]).select(keys=["lidar", "pose"]),
+    ],
+)
+def test_on_after_a_select_that_keeps_more_than_the_outputs(build):
+    """CH-02: on() raised KeyError 'pose', a channel select() kept and the
+    outputs do not need."""
+    view = build().inference(["lidar"])
+    assert view.chain.channels_needed() == ["lidar"]
+    assert _firsts(view.on(_stream())) == RAMP
+    assert _firsts(view.on(_sync_streams(("lidar",)))) == RAMP
+
+
+def test_a_channel_pruned_upstream_leaves_the_select():
+    """CH-03: the step making 'b' was pruned, select() still asked for it."""
+    ds = _sync().transform("lidar", neg, output="a", in_place=False)
+    ds = ds.transform("lidar", inc, output="b", in_place=False).select(["a", "b"])
+    view = ds.inference(["a"])
+    assert _firsts(view, "a") == _firsts(view.on(_stream()), "a")
+    assert _firsts(view, "a") == [-x for x in RAMP]
+
+
+def test_a_join_that_reads_nothing_from_a_concat_of_selects():
+    """CH-03: narrowing the selects must leave concat() a shared channel."""
+    both = _sync().select(["lidar"]).concat(_sync().select(["lidar"]))
+    prior = _sync(12).select(["pose"])
+    assert len(both.join(prior).inference(["pose"])) == 12
+
+
+def test_a_step_added_to_an_inference_view_after_cache_is_not_replayed():
+    """CH-04: the cache holds 0..5, its inference() gave 1..6."""
+    view = _sync().inference(["lidar"])
+    cached = view.cache()
+    view.transform("lidar", inc, in_place=True)
+    assert _firsts(cached) == RAMP
+    assert _firsts(cached.inference(["lidar"])) == RAMP
+
+
+def test_a_step_before_synchronize_does_not_hide_a_stored_channel():
+    """CH-05: a step synchronize() ignores writes the name of a stored
+    channel; the chain still reads that channel from the source."""
+    src = _stream().transform("lidar", neg, output="pose", in_place=False)
+    with pytest.warns(UserWarning, match="not applied"):
+        ds = src.synchronize(reference="lidar", method="nearest")
+    view = ds.inference(["pose"])
+    assert view.chain.channels_needed() == ["lidar", "pose"]
+    assert _firsts(view.on(_stream()), "pose") == _firsts(ds, "pose")
+    (entry,) = view.summary.removed
+    assert "synchronize" in entry.reason
+
+
+@pytest.mark.parametrize("prior_first", [False, True])
+def test_a_dataset_joined_with_a_cache_of_its_past(prior_first):
+    """CH-06: ds is reached as it is now and as it was at cache() time; one
+    list of steps served both."""
+    ds = _sync()
+    prior = ds.select(["lidar"]).transform("lidar", neg, output="p", in_place=False)
+    prior = prior.select(["p"]).cache()
+    ds.transform("lidar", inc, in_place=True)
+    joined = prior.join(ds) if prior_first else ds.join(prior)
+    view = joined.inference(["lidar", "p"])
+    for run in (lambda: view, lambda: view.on(_stream())):
+        assert _firsts(run(), "p") == _firsts(joined, "p") == [-x for x in RAMP]
+        assert _firsts(run()) == _firsts(joined) == [x + 1 for x in RAMP]
+
+
+def test_a_source_joined_with_a_cache_of_its_past_is_one_source(tmp_path):
+    """CH-06, on a source: its two states still run on one new source."""
+    src = Frames()
+    prior = src.select(["lidar"]).transform("lidar", neg, output="p", in_place=False)
+    prior = prior.select(["p"]).cache()
+    src.transform("lidar", inc, in_place=True)
+    view = src.join(prior).inference(["lidar", "p"])
+    assert _firsts(view, "p")[:3] == [0.0, -1.0, -2.0]
+    chain = load_chain(view.save(tmp_path / "c.json"), trusted=["test"])
+    assert view.chain.channels_needed() == chain.channels_needed() == ["lidar"]
+    for run in (lambda: view, lambda: view.on(Frames()), lambda: chain.on(Frames())):
+        assert _firsts(run())[:3] == [1.0, 2.0, 3.0]
+        assert _firsts(run(), "p")[:3] == [0.0, -1.0, -2.0]
+    assert not [e for e in view.summary.flags if e.where == "join"]
+
+
+@pytest.mark.parametrize("outputs", [["p"], ["lidar", "p"]])
+def test_on_a_chain_joining_two_branches_of_one_source(outputs):
+    """CH-08: 'p', computed in one branch, was asked of the source."""
+    ds = _sync()
+    prior = ds.select(["lidar"]).transform("lidar", neg, output="p", in_place=False)
+    view = ds.join(prior.select(["p"])).inference(outputs)
+    assert view.chain.channels_needed() == ["lidar"]
+    assert _firsts(view.on(_stream()), "p") == [-x for x in RAMP]
+
+
+@pytest.mark.parametrize(
+    "again, expected",
+    [
+        (lambda v: v.transform("lidar", neg, in_place=False), [-x for x in RAMP]),
+        (lambda v: v.inference(["lidar"]), RAMP),
+        (
+            lambda v: v.window(2, reduce=Stack()).inference(["lidar"]),
+            [0, 1, 3, 5, 7, 9],
+        ),
+    ],
+)
+def test_on_after_a_filter_and_a_second_inference(again, expected):
+    """CH-09: on() refused, "starts at a FilteredView built directly"."""
+    view = again(_sync().filter(range(4)).inference(["lidar"]))
+    assert len(view) == 4
+    assert _firsts(view.on(_stream())) == expected
+
+
+def test_a_channel_published_on_an_inference_view_reaches_on():
+    """CH-10: 'y' was in the view's samples and not in those of on()."""
+    view = _sync().inference(["lidar"])
+    view = view.transform("lidar", neg, output="_m", keep=False, in_place=False)
+    view = view.transform("lidar", neg, output="y", in_place=False)
+    out = view.on(_stream())
+    assert set(out[0].data) == set(view[0].data) == {"lidar", "y"}
+    assert view.outputs == view.chain.outputs == ["lidar", "y"]
+
+
+def test_on_with_an_opaque_step_ignores_channels_the_chain_never_had():
+    """CH-11: a late channel the training data did not have dropped frames."""
+    ds = _sync_streams(("lidar", "pose")).synchronize(
+        reference="lidar", method={"pose": "nearest"}
+    )
+    view = ds.transform(opaque, in_place=False).inference(["lidar"])
+    assert view.chain.channels_needed() == ["lidar", "pose"]
+    assert _firsts(view.on(_sync_streams())) == RAMP
+
+
+@pytest.mark.parametrize("name", ["filters", "augmented", "cached"])
+def test_on_gives_a_recording_once_for_a_concat_of_its_parts(name, tmp_path):
+    """CH-12: without its filters, each part is the whole recording again."""
+    ds = _sync().transform("lidar", Scale(2.0), in_place=False)
+    if name == "filters":
+        both = ds.filter(range(2)).concat(ds.filter(range(4, 6)))
+    elif name == "augmented":
+        both = ds.concat(ds.transform("lidar", Shift(), in_place=False))
+    else:
+        both = ds.concat(ds.filter(range(2)).cache())
+    view = both.inference(["lidar"])
+    assert len(view) == len(both)
+    chain = load_chain(view.save(tmp_path / "c.json"), trusted=["test"])
+    for deployed in (view.on(_stream()), chain.on(_stream())):
+        assert _firsts(deployed) == [2 * x for x in RAMP]
+
+
+def test_on_refuses_a_concat_of_different_chains_of_one_source():
+    """CH-12: which of the two to run on the new source is not known."""
+    ds = _sync()
+    view = ds.concat(ds.transform("lidar", neg, in_place=False)).inference(["lidar"])
+    assert len(view) == 12
+    with pytest.raises(ValueError, match="concat"):
+        view.on(_stream())
+
+
+def test_on_a_root_does_not_read_a_channel_the_chain_does_not(raw):
+    """CH-13: true on one sequence, a root read every channel."""
+    for f in raw.root_dir.glob("*/pose/*.npy"):
+        f.write_bytes(b"junk")
+    out = _sync().inference(["lidar"]).on(raw)
+    assert _firsts(out) == RAMP * 2
+
+
+def test_an_output_no_sample_holds_is_refused_by_inference():
+    """CH-20: accepted, then KeyError at the first read."""
+    kept = _sync().transform("lidar", neg, output="p", in_place=False)
+    dropped = _sync().transform("lidar", neg, output="p", keep=False, in_place=False)
+    training = _sync().transform("lidar", Shift(), output="p", in_place=False)
+    after_opaque = _sync().transform(opaque, in_place=False)
+    after_opaque.transform("lidar", neg, output="p", keep=False, in_place=True)
+    ignored = _stream().transform("lidar", neg, output="p", in_place=False)
+    with pytest.warns(UserWarning, match="not applied"):
+        ignored = ignored.synchronize(reference="lidar")
+    for ds in (dropped, training, after_opaque, ignored, kept.concat(kept)):
+        with pytest.raises(ValueError, match="does not produce"):
+            ds.inference(["p"])
+    # a channel concat() does see, and a name published again after a drop
+    listed = kept.select(["p"])
+    assert len(listed.concat(listed).inference(["p"])) == 12
+    cached = kept.cache().concat(kept.cache())
+    assert _firsts(cached.inference(["p"]), "p") == [-x for x in RAMP] * 2
+    # the same behind an opaque step: what concat() keeps is known all the same
+    ds = kept.transform(opaque, in_place=False)
+    assert _firsts(ds.cache().concat(ds.cache()).inference(["p"]), "p")[1] == -1.0
+    with pytest.raises(ValueError, match="does not produce"):
+        ds.concat(ds).inference(["p"])
+    again = dropped.cache().transform("lidar", inc, output="p", in_place=False)
+    assert _firsts(again.inference(["p"]), "p") == [x + 1 for x in RAMP]
+
+
+def test_a_step_on_a_cache_keeps_the_chain_behind_it():
+    """transform(in_place=False) copied a cache without the call that made it:
+    on() refused, "starts at a CachedDataset built directly"."""
+    ds = _sync().transform("lidar", inc, in_place=False)
+    cached = ds.cache().transform("lidar", neg, in_place=False)
+    ds.transform("lidar", inc, in_place=True)  # after cache(): not stored
+    view = cached.inference(["lidar"])
+    assert _firsts(view.on(_stream())) == _firsts(cached) == [-x - 1 for x in RAMP]
+    # a pickled copy has no chain behind it, and still takes steps
+    clone = pickle.loads(pickle.dumps(ds.cache()))
+    assert _firsts(clone.transform("lidar", neg, in_place=False)) == [
+        -x - 2 for x in RAMP
+    ]
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_concat_keeps_a_channel_a_step_wrote_over(cached):
+    """concat() keeps the keys its datasets list; a chain that no longer
+    selects one, since a step writes over it, must still give it."""
+    one = _sync().select(["lidar", "pose"])
+    one = one.transform("lidar", neg, output="pose", in_place=False)
+    other = _sync().transform("pose", inc, in_place=False).select(["pose"])
+    both = one.concat(other.cache() if cached else other)
+    view = both.inference(["pose"])
+    assert _firsts(view, "pose") == _firsts(both, "pose")
+    # a chain read again from the view, whose source is one recording
+    part = one.concat(one.filter(range(2))).inference(["pose"])
+    again = part.join(part.select(["pose"]), on_collision="last").inference(["pose"])
+    assert _firsts(again.on(_stream()), "pose") == [-x for x in RAMP]

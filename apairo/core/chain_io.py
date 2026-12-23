@@ -242,20 +242,29 @@ def save_chain(chain: Chain, path: str | Path) -> Path:
         ChainDeclarationError: If a step or argument cannot be declared; the
             message names it and the fix.
     """
-    from apairo.core.chain import _topological
+    from apairo.core.chain import _FILTERS, _topological
 
     nodes = _topological(chain._final)[::-1]  # sources first
     ids = {id(n): i for i, n in enumerate(nodes)}
+    # Two states of one source dataset (now, and as a cache() stored it) point
+    # to the first: on() gives them the same new source.
+    first: dict[int, int] = {}
+    for i, n in enumerate(nodes):
+        if n.op is None:
+            first.setdefault(n.source_id, i)
     out_nodes = []
     for i, n in enumerate(nodes):
         where = f"{n.label} (node {i})"
-        kwargs = {k: v for k, v in n.kwargs.items() if not k.startswith("_")}
+        # on() drops filters: their predicate or indices are not part of it.
+        args = () if n.op in _FILTERS else tuple(n.args)
+        kwargs = {} if n.op in _FILTERS else n.kwargs
+        kwargs = {k: v for k, v in kwargs.items() if not k.startswith("_")}
         out_nodes.append(
             {
                 "op": n.op,
                 "label": n.label,
                 "inputs": [ids[id(x)] for x in n.inputs],
-                "args": _encode(tuple(n.args), f"{where} args"),
+                "args": _encode(args, f"{where} args"),
                 "kwargs": _encode(kwargs, f"{where} kwargs"),
                 "steps": [
                     _encode(s, f"{where} step {j}") for j, s in enumerate(n.steps)
@@ -263,6 +272,7 @@ def save_chain(chain: Chain, path: str | Path) -> Path:
                 "drop": sorted(n.drop),
                 "keys": n.keys,
                 "opaque": n.opaque,
+                "source": first[n.source_id] if n.op is None else None,
                 "required": sorted(n.required) if n.required is not None else None,
             }
         )
@@ -424,7 +434,7 @@ def load_chain(path: str | Path, *, trusted: Iterable[str] = ()) -> Chain:
         )
     allowed = TRUSTED + tuple(trusted)
     nodes: list[_Node] = []
-    for raw in doc["nodes"]:
+    for i, raw in enumerate(doc["nodes"]):
         # The operation is called by name on the dataset: only the recorded
         # dataset methods, never an arbitrary attribute.
         if raw["op"] is not None and raw["op"] not in OPS:
@@ -446,6 +456,7 @@ def load_chain(path: str | Path, *, trusted: Iterable[str] = ()) -> Chain:
                 required=(
                     frozenset(raw["required"]) if raw["required"] is not None else None
                 ),
+                source_id=raw.get("source", i),
             )
         )
     _warn_versions(doc.get("packages", {}), path)
