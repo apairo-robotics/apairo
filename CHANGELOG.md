@@ -7,8 +7,14 @@ All notable changes to apairo are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
 ### Upgrading from 0.11
 
+- **Assign the result of `transform()`: `ds = ds.transform(...)`.** It returns a
+  new dataset and leaves the one it is called on unchanged; a call whose result
+  is ignored now does nothing, without a warning. `in_place=True` keeps the
+  former behaviour. Code that gave no `FutureWarning` under 0.11 does not change.
 - **Recompute outputs of `run_preprocess` whose source has unpadded frame
   names.** Two orders have changed: a base channel with suffixed variants beside
   it (`0.npy`, `0_intensity.npy`) is read in numeric order, not by name, and an
@@ -1969,7 +1975,8 @@ First feature release.
   chain (`FilteredView`, `ChannelView`) delegation (`frame_sequence_ids`).
 - Removed a dead, matplotlib-based test fixture (image I/O standardizes on Pillow).
 
-[Unreleased]: https://github.com/apairo-robotics/apairo/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/apairo-robotics/apairo/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/apairo-robotics/apairo/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/apairo-robotics/apairo/compare/v0.10.3...v0.11.0
 [0.10.3]: https://github.com/apairo-robotics/apairo/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/apairo-robotics/apairo/compare/v0.10.1...v0.10.2
