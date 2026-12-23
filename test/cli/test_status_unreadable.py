@@ -18,9 +18,9 @@ def _run(argv) -> int:
 def seq(tmp_path):
     seq = tmp_path / "seq"
     seq.mkdir()
-    # three names in the header, a trailing comma on every row: four columns
-    rows = "".join(f"{100 + i},{i}.0,{i}.5,\n" for i in range(6))
-    (seq / "Pose.csv").write_text("t,x,y\n" + rows)
+    # a word in one cell of a numeric column, past the rows detection reads
+    rows = "".join(f"{100 + i},{i}.0,{i}.5\n" for i in range(25))
+    (seq / "Pose.csv").write_text("t,x,y\n" + rows + "125,oops,0.5\n")
     decl = tmp_path / "decl.yaml"
     decl.write_text(
         "version: 1\nchannels:\n  pose: {loader: csv, directory: '.', "

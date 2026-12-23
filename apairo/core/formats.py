@@ -219,7 +219,8 @@ class Format:
     def sample_issues(self, key: str, directory: Path, files: list[str]) -> list[str]:
         """Issues ``check`` finds by looking at a sample of the channel's frame
         *files* (names in *directory*) -- what a size or a header gives away
-        cheaply. Empty by default."""
+        cheaply. A stacked format is given the channel's ``array_file``, or
+        nothing. Empty by default."""
         return []
 
     def declare_hints(self, directory: Path, meta: dict) -> list[str]:

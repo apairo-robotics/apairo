@@ -182,6 +182,25 @@ TUM's `# timestamp tx ty tz qx qy qz qw` both qualify. A trailing `[unit]` is
 dropped from a name (`w_RS_S_x`). `fields: [...]` keeps only the named columns, in
 that order.
 
+Tables are read as published:
+
+- **A text column** (a rover identifier, quoted or not) is not read. Loading
+  names it in a warning, `apairo declare` in a comment, and the other columns
+  load as usual. It needs a header row of names, two data rows, and text in every
+  row. Detection (`apairo declare`, `init`) further asks for at least two numeric
+  columns, more of them than text ones, so that an index of image files is not
+  taken for a table. A quoted field is not parsed: a comma inside one breaks the
+  row's width.
+- **A comma ending every row** adds no column.
+- **A malformed line** -- a wrong number of cells, a word, an empty cell or binary
+  junk in a numeric column, bytes that are not UTF-8 -- makes loading fail with
+  the file and line. Nothing is filled in. `status` and `check` report the same
+  refusal.
+- **Subnormal values** (below 2.2e-308, such as `6.9e-310`) are what
+  uninitialised memory prints. They are read as written; loading warns and
+  `status` and `check` list them, with the first line concerned. `nan` is taken
+  as a missing value and says nothing.
+
 A table that sits beside the channel directories rather than in one — TUM RGB-D's
 `groundtruth.txt` at the sequence root — is reached with `directory: "."`:
 

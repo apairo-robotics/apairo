@@ -147,6 +147,15 @@ def _count_files(channel_dir: Path) -> int:
     )
 
 
+def _unread_frames(cdir: Path, loader: str | None) -> int | None:
+    """The frame count of a channel whose format could not say: its files, one
+    per frame -- unknown for a stacked format, whose files are not frames."""
+    fmt = find_format(loader)
+    if fmt is not None and not fmt.per_frame:
+        return None
+    return _count_files(cdir)
+
+
 def _frame_facts(
     cdir: Path, meta: dict, loader: str | None, cache: dict | None = None
 ) -> tuple[Facts, list[str] | None]:
@@ -320,7 +329,13 @@ def _sample_issues(seq_dir: Path, cfg: dict, cache: dict | None) -> list[str]:
     for ch, meta in sorted(cfg.items()):
         fmt = find_format(meta.get("loader")) if isinstance(meta, dict) else None
         cdir = seq_dir / str(meta.get("directory", ch)) if fmt else None
-        if fmt is None or cdir is None or not cdir.is_dir() or not fmt.per_frame:
+        if fmt is None or cdir is None or not cdir.is_dir():
+            continue
+        if not fmt.per_frame:
+            array_file = meta.get("array_file")
+            issues += fmt.sample_issues(
+                ch, cdir, [str(array_file)] if array_file else []
+            )
             continue
         files = _frame_facts(cdir, meta, meta["loader"], cache)[1]
         if files is None:
@@ -384,7 +399,7 @@ def _channel_detail_dir(
         if facts.frames is not None
         else len(ts)
         if ts is not None
-        else _count_files(cdir),
+        else _unread_frames(cdir, loader),
         "rate_hz": rate,
         "span": list(span) if span else None,
         "shape": facts.shape,
@@ -501,7 +516,7 @@ def _seq_info(seq_dir: Path, declare: Path | None = None) -> dict:
             if isinstance(entry, dict)
         },
         "start": min(starts) if starts else None,
-        "events": sum(c["frames"] for c in channels.values()),
+        "events": sum(c["frames"] or 0 for c in channels.values()),
         "issues": issues,
     }
 
@@ -676,7 +691,7 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
         "channels": channels,
         "untracked": {},
         "start": min(starts) if starts else None,
-        "events": sum(c["frames"] for c in channels.values()),
+        "events": sum(c["frames"] or 0 for c in channels.values()),
         "issues": [],
     }
 
@@ -836,7 +851,7 @@ def _print_channel_table(channels: dict, untracked: dict, t0_ref: float | None) 
             + ([c.get("frame") or "-"] if show_frame else [])
             + [
                 c["loader"] or "?",
-                str(c["frames"]),
+                "-" if c["frames"] is None else str(c["frames"]),
                 rate,
                 span,
                 _fmt_shape(c),
