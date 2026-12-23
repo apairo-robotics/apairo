@@ -403,9 +403,14 @@ review of 2026-12-09; each has a test built from its reproduction:
 - `key: {file: ..., units: [ns]}` (or a one-entry `scale`) now folds the
   sidecar to seconds instead of ignoring it; `verify_declaration` checks the
   entry.
-- Integer nanosecond/microsecond/millisecond keys are converted with one
-  rounding (`int / 10**k`), so tolerance-0 matches against a clock written as
-  `ns / 1e9` are no longer lost.
+- Every form of clock (filename, column, sidecar, HDF5 array) converts
+  nanoseconds, microseconds and milliseconds by one rule, `ns / 1e9`, the value
+  `apairo_ros` and numpy code write: tolerance-0 matches against such a
+  `timestamps.txt` are no longer lost. A stamp may differ from 0.11.0's
+  (`ns * 1e-9`) in its last digit. A format plugin that computes its own clock
+  should call `apairo.core.keys.to_seconds`, or its stamps pair with the row
+  before under `previous`.
+- The `zarr` format no longer takes a zarr 3 group for an array.
 - A channel whose declared `directory:` does not exist is now missing
   (KeyError when requested) instead of silently reading the folder that bears
   its name.

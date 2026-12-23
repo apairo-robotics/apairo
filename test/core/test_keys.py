@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from apairo import RawDataset
 from apairo.core.keys import parse_column_key, parse_filename_key
 
 EPOCHS = [1403636579758555392 + 1000 * i for i in range(50)]
@@ -17,20 +18,62 @@ def test_key_file_applies_its_units(tmp_path):
     keys = parse_filename_key(
         [], {"file": "stamps_ns.txt", "units": ["ns"]}, directory=tmp_path
     )
-    assert list(keys) == [e / 10**9 for e in EPOCHS]
+    assert list(keys) == [e / 1e9 for e in EPOCHS]
     plain = parse_filename_key([], {"file": "stamps_ns.txt"}, directory=tmp_path)
     assert plain[0] == float(EPOCHS[0])
 
 
-def test_integer_ns_key_is_rounded_once():
-    """Review 2026-12-09: a nanosecond key equals int / 10**9, the value a
-    clock written as ns / 1e9 holds, so a tolerance-0 match pairs them."""
-    want = np.array([e / 10**9 for e in EPOCHS])
+def test_an_integer_ns_key_equals_ns_over_1e9():
+    """The value apairo_ros, numpy and pandas users write: a tolerance-0 match
+    pairs them. ``ns * 1e-9`` and ``ns / 10**9`` are both an ulp away at times."""
+    want = np.array(EPOCHS) / 1e9
     names = [f"{e}.npy" for e in EPOCHS]
     got = parse_filename_key(names, {"name": r"(\d+)", "units": ["ns"]})
     assert np.array_equal(got, want)
     col = parse_column_key([str(e) for e in EPOCHS], {"column": 0, "units": ["ns"]})
     assert np.array_equal(col, want)
+    scaled = parse_column_key([str(e) for e in EPOCHS], {"column": 0, "scale": [1e-9]})
+    assert np.array_equal(scaled, want)
+
+
+@pytest.mark.parametrize("unit, per_second", [("ns", 10**9), ("us", 10**6)])
+@pytest.mark.parametrize("dtype", [np.int64, np.uint64])
+def test_every_form_of_clock_gives_one_instant_one_value(
+    tmp_path, unit, per_second, dtype
+):
+    """An instant named in a filename, held in an HDF5 array, a table, a sidecar
+    or a timestamps.txt is one float: `previous` does not take the row before."""
+    h5py = pytest.importorskip("h5py")
+    stamps = 315969904460072000 // (10**9 // per_second) + np.arange(200) * (
+        per_second // 10
+    )
+    seq = tmp_path / "seq"
+    for name in ("scan", "side", "ros"):
+        (seq / name).mkdir(parents=True)
+    for i, t in enumerate(stamps):
+        np.save(seq / "scan" / f"{t}.npy", np.full(1, i))
+    np.save(seq / "side" / "side.npy", np.arange(200))
+    (seq / "side" / "stamps").write_text("\n".join(map(str, stamps)))
+    np.save(seq / "ros" / "ros.npy", np.arange(200))
+    np.savetxt(seq / "ros" / "timestamps.txt", stamps / float(per_second))
+    with h5py.File(seq / "log.h5", "w") as f:
+        f["x"], f["t"] = np.arange(200), stamps.astype(dtype)
+    (seq / "table.csv").write_text(
+        "t,v\n" + "".join(f"{t},{i}\n" for i, t in enumerate(stamps))
+    )
+    (seq / "apairo.yaml").write_text(f"""version: 1
+channels:
+  scan: {{loader: npys, key: {{name: '(\\d+)$', units: [{unit}]}}}}
+  side: {{loader: npy, key: {{file: stamps, units: [{unit}]}}}}
+  x: {{loader: hdf5, directory: '.', array_file: log.h5, array: /x, key: {{array: /t, units: [{unit}]}}}}
+  tab: {{loader: csv, directory: '.', array_file: table.csv, key: {{column: t, units: [{unit}]}}}}
+""")
+    ds = RawDataset(seq, keys=["scan", "side", "x", "tab", "ros"])
+    for name in ("side", "x", "tab", "ros"):
+        assert np.array_equal(ds.timestamps[name], ds.timestamps["scan"]), name
+    view = ds.synchronize(reference="scan", method="previous")
+    assert len(view) == 200
+    assert [int(np.ravel(view[i].data["x"])[0]) for i in range(200)] == list(range(200))
 
 
 def test_epoch_unit_follows_its_docstring_widths():

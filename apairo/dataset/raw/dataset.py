@@ -58,6 +58,7 @@ from apairo.core.config import (
     write_manifest,
 )
 from apairo.core.configurable_dataset import ConfigurableDataset
+from apairo.core.formats import detect_format
 from apairo.core.profiled_dataset import _natural_key
 from apairo.core.root_sequence import RootSequenceMixin
 from apairo.dataset.async_layout import AsyncLayoutDataset
@@ -190,8 +191,9 @@ def directory_role(
     4. one of its channel directories has its own ``timestamps.txt``: a
        sequence, whatever lies beside it (``camera/left/``, ``debug/dump/``);
     5. a sub-directory is a sequence by itself -- initialised, declared, holding
-       channel directories, or files with a clock: a root, whatever lies beside
-       it (``calib/K.npy``);
+       channel directories (and not a store a format reads as one channel, such
+       as a Zarr group), or files with a clock: a root, whatever lies beside it
+       (``calib/K.npy``);
     6. a declaration reads a file lying in it: a sequence;
     7. a declaration reads a file lying in a sub-directory: a root;
     8. it has channel directories or data files, none with a clock: a sequence
@@ -237,9 +239,17 @@ def _is_firm_sequence(d: Path, *declares: str | Path | None) -> bool:
         config_exists(d)
         or declaration_exists(d)
         or _declares_dir_in(d, *declares)
-        or _has_channel_dir(d)
+        or (_has_channel_dir(d) and not _is_store(d))
         or _bare_clock(d, *declares)
     )
+
+
+def _is_store(d: Path) -> bool:
+    """Is *d* itself the store of one channel (a plugin's Zarr group), whose
+    sub-directories are parts of it and not channels? A format claims it that
+    finds no data file lying in it."""
+    fmt = detect_format(d)
+    return fmt is not None and not any(True for _ in fmt.data_files(d))
 
 
 def sequence_dirs(

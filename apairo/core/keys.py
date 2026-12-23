@@ -18,16 +18,19 @@ import numpy as np
 from apairo.core.config import KEY_UNITS, safe_config_name
 
 
-def _scaled(value: int, factor: float) -> float:
-    """*value* (an integer field) times *factor* seconds, rounded once.
+def to_seconds(value, factor: float):
+    """*value* (a number or an array, in units of *factor* seconds) in seconds.
 
-    For a sub-second unit (``ns``: 1e-9) the product of an integer above 2**53
-    rounds twice -- the integer to a float, then the multiplication -- and lands
-    an ulp away from ``value / 10**9``, which is what a clock written as
-    ``ns / 1e9`` holds; at tolerance 0 the two no longer pair. The exact integer
-    division rounds once."""
+    The one conversion of every form of clock -- a filename, a column, a sidecar,
+    an array in a container: one instant must be one float, or two channels no
+    longer pair exactly, and ``previous`` takes the row before. For a sub-second
+    unit it is a division, ``ns / 1e9``, the value numpy and ROS code writes;
+    ``ns * 1e-9`` is often an ulp away. A format plugin with a clock of its own
+    should call it too."""
+    if isinstance(value, np.ndarray):
+        value = value.astype(np.float64)
     if 0 < factor < 1:
-        inverse = round(1 / factor)
+        inverse = float(round(1 / factor))
         if 1 / inverse == factor:
             return value / inverse
     return value * factor
@@ -130,7 +133,7 @@ def parse_filename_key(
                 out[i] = float(".".join(groups))
             else:
                 out[i] = sum(
-                    _scaled(int(g), float(s))
+                    to_seconds(int(g), float(s))
                     for g, s in zip(groups, scale, strict=True)
                 )
         except ValueError as exc:
@@ -147,8 +150,7 @@ def parse_column_key(
 
     *tokens* are the key column's cells, as read (a :class:`CSVLoader`'s
     ``key_tokens``). With ``units: [<u>]`` or ``scale: [<s>]`` each cell is
-    multiplied into seconds; an integer cell is converted exactly before the
-    multiplication, so a nanosecond epoch does not round twice.
+    converted by :func:`to_seconds`.
     """
     scale = _key_scale(spec, label)
     if scale is not None and len(scale) != 1:
@@ -169,9 +171,7 @@ def parse_column_key(
         if factor is None:
             out[i] = value
         else:
-            out[i] = (
-                _scaled(value, factor) if isinstance(value, int) else value * factor
-            )
+            out[i] = to_seconds(value, factor)
     if factor is not None:
         collapsed = sum(
             1

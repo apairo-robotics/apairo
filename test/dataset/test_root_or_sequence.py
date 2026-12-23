@@ -12,6 +12,7 @@ import yaml
 
 from apairo.core.config import read_config, read_manifest
 from apairo.dataset.raw import RawDataset
+from apairo.dataset.raw.dataset import directory_role
 
 
 def _channel(d, n=3, clock=True):
@@ -271,3 +272,68 @@ def test_registry_of_a_plain_sequence_is_unchanged(tmp_path):
         "version": 1,
         "channels": {"lidar": {"kind": "raw", "loader": "npys"}},
     }
+
+
+# ── a channel that is itself a folder of folders (a Zarr group) ──────────────
+
+
+@pytest.fixture
+def group_format(monkeypatch):
+    """A plugin format whose channel is a store: a marked directory of arrays."""
+    from apairo.core import formats as registry
+    from apairo.core.formats import Format, register_format
+
+    class GroupFormat(Format):
+        name = "test_group"
+        per_frame = False
+
+        def detect(self, directory):
+            return (directory / ".group").exists()
+
+        def open(self, directory, meta, files=None):
+            raise NotImplementedError
+
+    registry.format_names()  # built-ins in first
+    monkeypatch.setattr(registry, "_FORMATS", dict(registry._FORMATS))
+    register_format(GroupFormat)
+
+
+def _group(d, *arrays):
+    for name in arrays:
+        _channel(d / name, clock=False)
+    (d / ".group").touch()
+
+
+def test_a_sequence_of_container_groups_is_a_sequence(tmp_path, group_format, capsys):
+    # GrandTour: 18 Zarr groups; `declare` listed the arrays of the first one.
+    from apairo.cli import main
+
+    for g in ("adis", "anymal", "gnss"):
+        _group(tmp_path / g, "ang_vel", "timestamp")
+    assert directory_role(tmp_path) == "sequence"
+    with pytest.raises(SystemExit) as done:
+        main(["declare", str(tmp_path), "-o", "-"])
+    assert not done.value.code
+    channels = yaml.safe_load(capsys.readouterr().out)["channels"]
+    assert sorted(channels) == ["adis", "anymal", "gnss"]
+
+
+def test_a_root_of_sequences_of_groups_is_a_root(tmp_path, group_format):
+    for s in ("s1", "s2"):
+        for g in ("adis", "gnss"):
+            _group(tmp_path / s / g, "ang_vel", "timestamp")
+    assert directory_role(tmp_path) == "root"
+    assert directory_role(tmp_path / "s1") == "sequence"
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_a_zarr_group_is_not_an_array(tmp_path, zarr_format):
+    """The `zarr` format reads an array. A zarr 3 group has a zarr.json too."""
+    zarr = pytest.importorskip("zarr")
+    from apairo.core.formats import detect_format
+
+    group = zarr.open_group(str(tmp_path / "ep0"), mode="w", zarr_format=zarr_format)
+    group.create_array("imu", data=np.zeros((4, 3)))
+    assert detect_format(tmp_path / "ep0") is None
+    assert detect_format(tmp_path / "ep0" / "imu").name == "zarr"
+    assert directory_role(tmp_path) == "root"
