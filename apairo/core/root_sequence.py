@@ -347,6 +347,15 @@ class RootSequenceMixin(_MixinBase):
         return result
 
     @property
+    def _frame_origins(self) -> np.ndarray:
+        if not self._is_root:
+            folder = str(self._sequence_dir.resolve())
+            return np.full(len(self), folder, dtype=object)
+        if not self._sequences:
+            return np.empty(0, dtype=object)
+        return np.concatenate([s._frame_origins for s in self._sequences])
+
+    @property
     def frame_stems(self) -> np.ndarray:
         """Filename stem per global frame index, concatenated over sequences."""
         if not self._is_root:

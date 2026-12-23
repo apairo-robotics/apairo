@@ -241,3 +241,36 @@ def test_window_exposes_parent_keys():
     assert len(win.concat(win)) == 8
     with pytest.raises(AttributeError, match="select"):
         win.keys = ["b"]
+
+
+def test_the_concat_seam_survives_join_inference_and_window():
+    """CH-07, review of 2026-12-23: window() crossed the seam between two
+    recordings when one of these views sat in between."""
+    from apairo.dataset.concat import ConcatDataset
+
+    class Extra(FakeDataset):
+        _keys = ["extra"]
+
+        def _load(self, idx):
+            return Sample(data={"extra": idx})
+
+    class Reads:
+        input_keys = output_keys = ["idx"]
+
+        def __call__(self, samples):
+            return samples[-1]
+
+    FakeDataset._keys = ["idx"]
+    cat = ConcatDataset([FakeDataset(3), FakeDataset(3)])
+    for ds in (
+        cat.join(Extra(6)),
+        Extra(6).join(cat),
+        cat.join(Extra(6)).cache(),
+        cat.inference(["idx"]),
+        cat.window(2, reduce=Reads()),
+        cat.window(2, reduce=Reads(), boundary="drop"),
+        cat.inference(["idx"]).concat(FakeDataset(2)).filter(range(6)),
+    ):
+        seam = len(ds) // 2
+        view = ds.window(3, reduce=members_reducer)
+        assert len(view[seam].data["members"]) == 1, type(ds).__name__

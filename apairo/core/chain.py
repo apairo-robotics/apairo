@@ -984,6 +984,9 @@ class InferenceView(AbstractDataset):
     def frame_channel_ids(self) -> np.ndarray:
         return self._inner.frame_channel_ids
 
+    def _frame_source(self) -> tuple[AbstractDataset, None]:
+        return self._inner, None
+
     def frame_info(self, idx: int):
         return self._inner.frame_info(idx)
 

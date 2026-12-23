@@ -578,6 +578,17 @@ class SynchronizedView(AbstractDataset):
         return np.full(len(self), seq, dtype=object)
 
     @property
+    def _frame_origins(self) -> np.ndarray:
+        """The parent's one sequence, for every frame (see
+        :attr:`frame_sequence_ids`)."""
+        origins = self._parent._frame_origins
+        origin = origins[0] if len(origins) else None
+        return np.full(len(self), origin, dtype=object)
+
+    def _sequence_names(self) -> set:
+        return self._parent._sequence_names()
+
+    @property
     def frame_channel_ids(self) -> np.ndarray:
         """Unavailable: a synchronised frame composites every channel (see
         :meth:`frame_info`), so there is no single origin channel -- unlike

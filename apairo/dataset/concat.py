@@ -122,13 +122,17 @@ class ConcatDataset(AbstractDataset):
         ds_idx, offset = self._dataset_idx_and_offset(idx)
         return self.datasets[ds_idx].frame_info(idx - offset)
 
-    def _origin_dir(self, ds) -> Path | None:
-        """The resolved root a child reads from, ``None`` when it has none."""
-        root = getattr(ds, "root_dir", None)
-        if root is None and isinstance(ds, SynchronizedSequences) and ds.datasets:
-            root = getattr(ds.datasets[0], "root_dir", None)
-            root = None if root is None else Path(root).parent
-        return None if root is None else Path(root).resolve()
+    @functools.cached_property
+    def _frame_origins(self) -> np.ndarray:
+        return np.concatenate([ds._frame_origins for ds in self.datasets])
+
+    def _sequence_names(self) -> set:
+        # A child's name that no frame of it carries: a sequence left empty.
+        # The others are the names given here, qualified or not.
+        names = set(self.frame_sequence_ids.tolist())
+        for ds in self.datasets:
+            names |= ds._sequence_names() - set(ds.frame_sequence_ids.tolist())
+        return names
 
     @functools.cached_property
     def frame_sequence_ids(self) -> np.ndarray:
@@ -136,30 +140,30 @@ class ConcatDataset(AbstractDataset):
 
         Ids are forwarded verbatim, unless two different roots hold a sequence of
         the same name (two tasks both in ``demo_0``...): every id is then
-        qualified by its origin, ``"lift/demo_0"`` (the root's folder name, or the
-        child's position when the names do not tell them apart). Raises
+        qualified by its root, ``"lift/demo_0"`` (the root's folder name, or its
+        position when the names do not tell them apart). Two views of the same
+        recording share its name, whatever the views. Raises
         ``AttributeError`` when any child exposes none, so the availability
         probe keeps working."""
-        ids = [np.asarray(ds.frame_sequence_ids, dtype=object) for ds in self.datasets]
-        origins: list[Path | int] = [
-            self._origin_dir(ds) or i for i, ds in enumerate(self.datasets)
-        ]
-        owner: dict[str, Path | int] = {}
-        clash = False
-        for origin, part in zip(origins, ids, strict=True):
-            for name in set(part.tolist()):
-                clash |= owner.setdefault(name, origin) != origin
-        if not clash:
-            return np.concatenate(ids)
-        folders = {o: o.name for o in origins if isinstance(o, Path)}
-        names: dict = folders if len(set(folders.values())) == len(folders) else {}
-        prefixes = [names.get(o, str(i)) for i, o in enumerate(origins)]
-        return np.concatenate(
-            [
-                np.array([f"{prefix}/{name}" for name in part], dtype=object)
-                for prefix, part in zip(prefixes, ids, strict=True)
-            ]
+        ids = np.concatenate(
+            [np.asarray(ds.frame_sequence_ids, dtype=object) for ds in self.datasets]
         )
+        # (name, folder) of each sequence, in order of appearance; the folder
+        # is unknown for data in memory, whose names are kept as they are.
+        frames = list(zip(ids.tolist(), self._frame_origins.tolist(), strict=True))
+        sequences = [pair for pair in dict.fromkeys(frames) if pair[1] is not None]
+        if len(sequences) == len({name for name, _ in sequences}):
+            return ids
+        roots = list(dict.fromkeys(Path(origin).parent for _, origin in sequences))
+        folders = [root.name for root in roots]
+        if len(set(folders)) < len(folders):
+            folders = [str(i) for i in range(len(folders))]
+        prefix = dict(zip(roots, folders, strict=True))
+        qualified = {
+            (name, origin): f"{prefix[Path(origin).parent]}/{name}"
+            for name, origin in sequences
+        }
+        return np.array([qualified.get(f, f[0]) for f in frames], dtype=object)
 
     @functools.cached_property
     def _frame_segment_ids(self) -> np.ndarray:
@@ -212,6 +216,14 @@ class ConcatDataset(AbstractDataset):
             and key in self._keys
             and all(ds._reads_channel(key) for ds in self.datasets)
         )
+
+    def _stored_channel(self, key: str, idx: int):
+        """The owning child's: concatenating does not change what a channel
+        holds."""
+        if key not in self._keys:
+            return super()._stored_channel(key, idx)
+        ds_idx, offset = self._dataset_idx_and_offset(idx)
+        return self.datasets[ds_idx]._stored_channel(key, idx - offset)
 
     def _load(self, idx: int) -> Sample:
         ds_idx, offset = self._dataset_idx_and_offset(idx)

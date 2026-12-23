@@ -64,8 +64,12 @@ class CachedDataset(AbstractDataset):
         self._frame_sequence_ids = getattr(parent, "frame_sequence_ids", None)
         self._frame_stems = getattr(parent, "frame_stems", None)
         self._frame_channel_ids = getattr(parent, "frame_channel_ids", None)
-        # the seams of a concatenation, so window() still stops at them
-        self._frame_segment_ids = getattr(parent, "_frame_segment_ids", None)
+        # the seams of a concatenation, so window() still stops at them; which
+        # recordings the frames come from, and the names filter_sequences() takes
+        self._segments = getattr(parent, "_frame_segment_ids", None)
+        named = self._frame_sequence_ids is not None
+        self._origins = parent._frame_origins if named else None
+        self._names = parent._sequence_names() if named else set()
         self.timestamps = getattr(parent, "timestamps", None)
         # Also snapshotted, not delegated -- the parent isn't kept (that's the
         # whole point of caching), so root_dir must be captured here or
@@ -103,6 +107,19 @@ class CachedDataset(AbstractDataset):
     @property
     def frame_channel_ids(self):
         return self._snapshot("frame_channel_ids")
+
+    @property
+    def _frame_segment_ids(self):
+        return self._segments
+
+    @property
+    def _frame_origins(self):
+        if self._origins is None:
+            raise AttributeError("This cached dataset exposes no sequence ids.")
+        return self._origins
+
+    def _sequence_names(self) -> set:
+        return self._names
 
     def __getstate__(self) -> dict:
         # _op keeps the parent so inference() can read the recipe behind the
