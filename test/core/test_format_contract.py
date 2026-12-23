@@ -539,9 +539,9 @@ def test_a_table_format_answers_after_the_frame_formats(tmp_path, plugins):
 
 def test_a_format_registered_before_any_lookup_stays_replaceable(monkeypatch):
     """The notebook flow: register, use, register a fixed version."""
+    monkeypatch.syspath_prepend(str(REPO / "examples" / "format_plugin"))
     from apairo_xyz import XyzFormat
 
-    monkeypatch.syspath_prepend(str(REPO / "examples" / "format_plugin"))
     monkeypatch.setattr(registry, "_FORMATS", {})
     monkeypatch.setattr(registry, "_BUILTINS", frozenset())
     monkeypatch.setattr(registry, "_plugins_loaded", True)
