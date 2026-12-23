@@ -33,6 +33,7 @@ about a day, **M** a few days, **L** a week or more.
 | R6 | Manipulation example: the KUKA F/T and IMU logs, and `latency` | M | W44–W45 (26 Oct) | ✅ in 0.9.0 |
 | R7 | Persist a `synchronize()` result | M | W45 (2 Nov) | ✅ in 0.9.0 |
 | R8 | Release 0.9.0 | S | W46 (9 Nov) | ✅ released 2026-10-29 |
+| R9 | Multi-channel preprocess over a synchronisation (tier 2) | M | after 0.9.0 | on branch `feat/preprocess-sync-view`, awaiting the author's review |
 | U1 | `ds[-1]`, `print(ds)`, `sample[key]` | S | W43 (19 Oct) | ✅ in 0.9.0 |
 | U2 | Installation names the ecosystem | S | W43 (19 Oct) | ✅ in 0.9.0 |
 | U3 | KITTI Odometry through `SemanticKittiDataset` | S | after 0.9.0 | structure checked, real sequence owed |
@@ -232,6 +233,25 @@ REASSEMBLE needs the container plugin, so it moves to "After 0.9".*
   resolves to 0.9.0; CI is green on the tag.
 - **Depends on.** Whatever of R1–R7 has landed. An item not done by W46 moves
   to "After 0.9" rather than delaying the release.
+
+### R9. Multi-channel preprocess over a synchronisation (tier 2)
+
+- **Goal.** `run_preprocess(prep, root, sync={"reference": ..., "method": ...,
+  "tolerance": ...})` runs a preprocessor whose inputs are on different clocks.
+- **Why.** R2 refuses them, and the workaround (synchronise, call the
+  preprocessor by hand, write with `ChannelWriter`) loses the overwrite
+  protection and the provenance. Argoverse 2 hit it (friction F-39).
+- **Scope.** The arguments of `synchronize()`, or the view it returned. The
+  output is written in the source sequence on the reference's clock; the
+  parameters and a fingerprint of the channels are recorded, and `reuse`
+  compares them. **Out:** external clocks, matchers and interpolators that
+  cannot be imported, steps on top of the view: refused with a message.
+- **Done when.** Outputs equal a result computed by hand after a reload from
+  disk, with dropped frames and on a root of several sequences; changing a
+  parameter or a source clock makes `reuse` recompute.
+- **Placement.** Core (`preprocess/runner.py`, `preprocess/sync.py`).
+  **Depends on.** R2, R7. **Design.** `IDEAS.md`, "Multi-channel preprocess on
+  asynchronous datasets".
 
 ---
 
@@ -614,8 +634,6 @@ which test it before the JOSS submission.
 Ordered by expected value. Each needs its own entry above before it is
 scheduled.
 
-- **Multi-channel preprocess, tier 2.** Run over a synchronised view, with the
-  sync parameters stored as provenance (depends on R7).
 - **Aggregating `synchronize`.** Return every event between two reference
   ticks, for example all F/T samples between two camera frames, with a
   reducer in `apairo_transform`.
@@ -940,3 +958,6 @@ The public API and the `.apairo` format are declared stable at 1.0
   as history, cutting short the windows after a gap; fixed on `feat/live`.
   Not checked, for want of local data: RELLIS images and lidar height, the
   FoMo ZED rate, `sim_amiad`.
+- **2026-12-23**: R9 added, from "After 0.9": a preprocess over a
+  synchronisation (`run_preprocess(..., sync=...)`). It is on the branch
+  `feat/preprocess-sync-view`, unmerged, awaiting the author's review.
