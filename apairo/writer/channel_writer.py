@@ -33,6 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
+from apairo.core.channel_files import incomplete_message, is_incomplete
 from apairo.core.config import register_channel
 from apairo.core.formats import Format, formats, get_format
 from apairo.core.naming import frame_order, frame_stem_is_valid, require_frame_stem
@@ -68,6 +69,9 @@ class ChannelWriter:
         timestamps_from: Channel whose timestamps this one shares (provenance).
         sources: Channels this one is derived from (provenance).
         frame: Coordinate frame of the data (descriptive metadata).
+
+    An existing channel is resumed: its frames stay, a rewritten one is
+    replaced, and it keeps its ``alias``, ``latency`` and ``frame``.
     """
 
     def __init__(
@@ -90,6 +94,10 @@ class ChannelWriter:
         self._frame = frame
         self._cdir = self._seq_dir / channel
         self._closed = False
+        if is_incomplete(self._cdir):
+            raise ValueError(f"Channel '{channel}': {incomplete_message(self._cdir)}")
+        # The file each frame is in: an ``img`` channel may hold .jpg frames.
+        self._names: dict[str, str] = {}
         # Resume an existing channel so incremental annotation across runs stays
         # consistent: pick up the frames already on disk and their timestamps.
         self._ts: dict[str, float | None] = self._read_existing()
@@ -99,11 +107,13 @@ class ChannelWriter:
             return {}
         # The frames the format reads back, in the order it reads them, which
         # timestamps.txt must follow.
-        stems = [
-            p.stem
+        frames = [
+            p
             for p in self._format.data_files(self._cdir)
             if frame_stem_is_valid(p.stem)
         ]
+        self._names = {p.stem: p.name for p in frames}
+        stems = [p.stem for p in frames]
         if not stems:
             return {}
         ts_path = self._cdir / "timestamps.txt"
@@ -140,6 +150,11 @@ class ChannelWriter:
         if path.is_file() and path.stat().st_nlink > 1:
             path.unlink()
         self._format.write_frame(path, frame)
+        # Rewritten under another extension (.jpg, then .png): one frame, one file.
+        old = self._cdir / self._names.get(stem, path.name)
+        if old != path and old.exists() and not old.samefile(path):
+            old.unlink()
+        self._names[stem] = path.name
         self._ts[stem] = None if timestamp is None else float(timestamp)
         return self
 

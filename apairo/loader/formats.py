@@ -176,6 +176,8 @@ class ImgFormat(Format):
     write_suffix = ".png"  # lossless: what is written reads back unchanged
 
     def can_write(self, array: np.ndarray) -> bool:
+        if array.size == 0:  # no image has a zero side
+            return False
         if array.dtype == np.uint8:
             return array.ndim == 2 or (array.ndim == 3 and array.shape[2] in (3, 4))
         return array.dtype == np.uint16 and array.ndim == 2  # a depth map
@@ -202,7 +204,23 @@ class ZarrFormat(Format):
     def open(self, directory: Path, meta: dict, files: list[str] | None = None):
         return ZarrLoader(directory)
 
+    def owned_names(self, directory: Path, key: str) -> set[str] | None:
+        # Metadata, then chunks: `c/` in zarr 3, `0`, `0.0` or `0/` in zarr 2.
+        return {
+            p.name
+            for p in directory.iterdir()
+            if re.fullmatch(
+                r"zarr\.json|\.z(array|attrs|group|metadata)|c|\d+(\.\d+)*"
+                r"|.*\.partial",
+                p.name,
+            )
+        }
+
     def can_write(self, array: np.ndarray) -> bool:
+        # Zarr has no type for a long double wider than a double.
+        limit = {"f": 8, "c": 16}.get(array.dtype.kind)
+        if limit is not None and array.dtype.itemsize > limit:
+            return False
         return array.ndim >= 1 and array.dtype != object
 
     def write_channel(self, directory: Path, name: str, array: np.ndarray) -> None:
@@ -257,7 +275,8 @@ class CsvFormat(Format):
 
     def can_write(self, array: np.ndarray) -> bool:
         # A table reads back as float64 rows: only that comes back unchanged.
-        return array.ndim == 2 and array.dtype == np.float64
+        # A table with no row or no column has nothing to read back.
+        return array.ndim == 2 and array.dtype == np.float64 and array.size > 0
 
     def write_channel(self, directory: Path, name: str, array: np.ndarray) -> None:
         directory.mkdir(parents=True, exist_ok=True)
