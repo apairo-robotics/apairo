@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from apairo.core import AbstractDataset, AbstractLoader, FrameRef
+from apairo.core.channel_files import incomplete_message, is_incomplete
 from apairo.core.config import (
     CHANNELS_FILE,
     CONFIG_DIR,
@@ -54,7 +55,10 @@ def _bare_channel_entries(directory: Path) -> dict[str, dict]:
     channel (a table) are one channel each, named after the file stem, or after
     the directory when the file is alone. Every entry reads from
     ``directory: "."``. Empty as soon as the directory has a sub-directory: that
-    is a sequence or a root, and its channels are its sub-directories."""
+    is a sequence or a root, and its channels are its sub-directories. Empty
+    too for the unfinished output of a preprocess run."""
+    if is_incomplete(directory):
+        return {}
     if any(p.is_dir() and not p.name.startswith(".") for p in directory.iterdir()):
         return {}
     name = directory.name
@@ -463,6 +467,7 @@ class AsyncLayoutDataset(AbstractDataset):
             misread = self._misread_suffixes(declared_names)
             keys = [k for k in keys if k in self._files and k not in misread]
             keys = self._drop_clockless_detected(keys, declared_names, directory)
+            keys = self._drop_incomplete(keys)
         missing = set(keys) - set(self._files)
         if missing:
             raise KeyError(f"Keys not found in dataset directory: {missing}")
@@ -538,6 +543,19 @@ class AsyncLayoutDataset(AbstractDataset):
             real = set(variant_suffixes(files, regex, suffixes.values()))
             misread |= {k for k, s in suffixes.items() if s not in real}
         return misread
+
+    def _drop_incomplete(self, keys: list[str]) -> list[str]:
+        """Load-everything mode: set aside, with a warning, the output of a
+        preprocess run that has not finished. Asked for by name, it errors."""
+        unfinished = [k for k in keys if is_incomplete(self._files[k])]
+        if not unfinished or len(unfinished) == len(keys):
+            return keys
+        for k in unfinished:
+            warnings.warn(
+                f"Channel '{k}' is not loaded: {incomplete_message(self._files[k])}",
+                stacklevel=3,
+            )
+        return [k for k in keys if k not in unfinished]
 
     # ------------------------------------------------------------------ alias
 
@@ -873,6 +891,11 @@ class AsyncLayoutDataset(AbstractDataset):
         return False
 
     def _init_loaders(self) -> None:
+        for key in self._keys:
+            if is_incomplete(self._files[key]):
+                raise ValueError(
+                    f"Channel '{key}': {incomplete_message(self._files[key])}"
+                )
         self.loaders: dict[str, AbstractLoader] = {
             key: self._open_loader(key) for key in self._keys
         }

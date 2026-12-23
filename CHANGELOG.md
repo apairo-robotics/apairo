@@ -141,6 +141,58 @@ Fixed, `inference()` and `on()`:
   be read back. `save()` accepts a chain filtered with a lambda: filters are
   not part of it.
 
+### What a run or an export may delete, from the review of 2026-12-23
+
+Every refusal now comes before the first deletion, and only a channel's own
+files are deleted.
+
+- `run_preprocess(overwrite=True)` refuses, before deleting anything: an input
+  that is the output under its alias; an output directory that also stores
+  another channel (a suffixed or nested one, or one linked to it) or files that
+  are not the output's (`notes.txt`, `000001_hand.npy`); an output directory
+  that is a symbolic link. It used to delete them, or to stop half way.
+- `run_preprocess(reuse=True)` recomputes only what `run_preprocess` wrote: a
+  channel with no recorded recipe (labels written with `ChannelWriter`, an
+  output of an apairo that did not record recipes) is refused instead of being
+  replaced. Pass `overwrite=True` to replace it.
+- Two `run_preprocess` started together on the same output no longer both write
+  it: the second is refused. A run killed while it deletes the old output no
+  longer leaves a partial channel that `reuse=True` accepts.
+- The output of a run that is going or was killed is reported as unfinished:
+  `apairo check` and `apairo status` list it, `init` no longer registers it as
+  a raw channel, loading it by name (or resuming it with `ChannelWriter`) is an
+  error that says how to recover, and loading every channel sets it aside with
+  a warning.
+- `remove_channel(data=True)` / `--purge` refuses a channel whose directory
+  holds a nested or colocated channel, whose container file (`.h5`) another
+  channel reads, or that is a symbolic link.
+- `export(overwrite=True)` clears the destination only once nothing can refuse
+  the export any more, and refuses a destination that holds data the source
+  reads through a symbolic link (a sequence, a channel or a frame).
+- Fixed: every row of every sequence a `SequencePreprocessor` returns is checked
+  against the output format, not only the first: a later sequence could be cast,
+  read back with mixed columns, or pickled. When the format was chosen
+  automatically and a later sequence cannot be stacked, all of them are written
+  one file per frame -- for a `FramePreprocessor` too.
+- Fixed: a `FramePreprocessor` that returns the same buffer at every call gets
+  its frames stored in a stacked format, not copies of the last one.
+- Fixed: recomputing a channel, or resuming it with `ChannelWriter`, keeps the
+  `alias`, `latency` and `frame` it was given.
+- Fixed: `export()` keeps the clocks of the source: a borrowed clock stays
+  borrowed when its source is exported too, and is otherwise written with the
+  source's latency taken off; `directory: "."` channels on different clocks each
+  keep their own (`<channel>.timestamps`), and a table's own `timestamps.txt` or
+  `key: {file: ...}` sidecar is copied.
+- `export()` refuses a dataset with a `transform()`, and a `filter()` that
+  repeats or reorders frames; it used to export the stored frames in order.
+- Fixed: `ChannelWriter(loader="img")` rewriting a frame stored as `.jpg`
+  replaces it instead of adding a `.png` beside it.
+- `can_write` refuses what does not read back: an image or a table with no
+  pixel or cell, a long double in `zarr`.
+- New `Format.owned_names` hook: the names a channel is made of in its
+  directory. The default suits a format whose files are named by extension; a
+  stacked format with no extension may override it.
+
 ### From running apairo on eleven public datasets (2026-12-09)
 
 Each comes with a test built from the case that hit it.

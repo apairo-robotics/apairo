@@ -534,6 +534,9 @@ apairo export /data/barakuda /data/barakuda_lidar --keys lidar pose --sequences 
 | `--overwrite` | Replace a non-empty destination |
 | `--link` | Hardlink data files on the same filesystem (near-free; falls back to copy) |
 
+The destination is cleared only once the export can no longer be refused, and
+never when the source reads data in it, through a symbolic link for instance.
+
 ---
 
 ## The `.apairo` layout

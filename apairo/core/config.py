@@ -14,6 +14,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import numpy as np
 import yaml
 
+from apairo.core.channel_files import (
+    channels_sharing,
+    incomplete_message,
+    is_incomplete,
+)
 from apairo.core.formats import find_format, format_names, formats
 
 CONFIG_DIR = ".apairo"
@@ -751,7 +756,7 @@ def register_channel(
     site names the dataset type explicitly.
 
     Existing channels (raw or preprocessed) are preserved -- only ``key`` is
-    updated.
+    updated, and keeps the ``alias``, ``latency`` and ``frame`` it had.
 
     Args:
         root_dir: Dataset root directory.
@@ -779,6 +784,9 @@ def register_channel(
     )
 
     entry: dict = {"kind": "preprocess", "loader": loader}
+    # What the user said of the channel holds for its recomputed data too.
+    previous = config["channels"].get(key) or {}
+    entry |= {f: previous[f] for f in ("alias", "latency", "frame") if f in previous}
     if timestamps_from is not None:
         entry["timestamps_from"] = timestamps_from
     if sources:
@@ -1026,6 +1034,13 @@ def remove_channel(
                 raise ValueError(
                     f"channel '{channel}': suffix {suffix!r} is not a plain name."
                 )
+        if (root_dir / channel).is_symlink() and (directory or channel) == channel:
+            raise ValueError(
+                f"Cannot delete the data of '{channel}': {root_dir / channel} is a "
+                f"symbolic link to {target}, which may be read elsewhere. Drop "
+                f"'{channel}' without --purge, then remove the link, or the data, "
+                f"yourself."
+            )
         own_file = None
         if directory and not suffix and directory != channel:
             array_file = entry.get("array_file")
@@ -1035,15 +1050,11 @@ def remove_channel(
                     str(Path(str(directory)) / str(array_file)),
                     label=f"channel '{channel}' array_file",
                 )
-        sharing = [
-            name
-            for name in channel_dependents(channels, channel)
-            if not suffix and channels[name].get("directory") == (directory or channel)
-        ]
+        sharing = channels_sharing(channels, channel, root_dir)
         if sharing:
             raise ValueError(
-                f"Cannot delete the data of '{channel}': its directory is also "
-                f"the storage of {', '.join(sorted(sharing))}. Remove "
+                f"Cannot delete the data of '{channel}': its files are also "
+                f"the storage of {', '.join(sharing)}. Remove "
                 f"{'that channel' if len(sharing) == 1 else 'those channels'} "
                 f"first (`apairo channel remove <name> --purge`), or drop "
                 f"'{channel}' without --purge to keep the files."
@@ -1451,6 +1462,7 @@ def verify_config(root_dir: str | Path, declared: Iterable[str] = ()) -> list[st
     * Every ``loader`` value is a known loader type.
     * Every ``timestamps_from`` reference names an existing channel.
     * Every ``sources`` entry names an existing channel.
+    * No directory holds the output of an unfinished ``run_preprocess``.
     * A field the schema dropped (``has_timestamps``) is reported once, as
       deprecated, rather than as an unknown field on every channel.
 
@@ -1591,6 +1603,10 @@ def verify_config(root_dir: str | Path, declared: Iterable[str] = ()) -> list[st
                 issues.append(
                     f"Channel '{key}': source '{src}' is not declared in channels"
                 )
+
+    for d in sorted(root_dir.iterdir()):  # registered or not
+        if is_incomplete(d):
+            issues.append(f"Channel '{d.name}': {incomplete_message(d)}")
 
     # Aliases must be unique and must not shadow a real channel directory.
     seen_alias: dict[str, str] = {}

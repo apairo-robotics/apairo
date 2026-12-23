@@ -128,6 +128,7 @@ frame, recognized by its extension, opened as `loader(directory)` or
 | `validate(key, meta, storage_dir)` | no issues | the format has fields of its own |
 | `write_frame(path, frame)` | read-only | a per-frame format writes: store one frame at `path` |
 | `write_channel(directory, name, array)` | read-only | a stacked format writes: store the whole channel, row `i` being frame `i` |
+| `owned_names(directory, key)` | the files of your extensions; `None` (cannot tell) for a stacked format without one | the channel directory is itself your store: name what is yours in it, so that recomputing the channel deletes nothing else |
 | `can_write(array)` | `True` when the format writes | only some arrays come back unchanged, such as `float32` clouds or `uint8` images |
 
 `files` is the list of frame filenames the core resolved from an `order` or

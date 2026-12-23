@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 
+from apairo.core.channel_files import is_incomplete
+
 if TYPE_CHECKING:
     from apairo.core.abstract_loader import AbstractLoader
 
@@ -148,6 +150,23 @@ class Format:
     def detect(self, directory: Path) -> bool:
         """Does *directory* hold a channel of this format?"""
         return any(True for _ in self.data_files(directory))
+
+    def owned_names(self, directory: Path, key: str) -> set[str] | None:
+        """The names in *directory* that channel *key*, stored there in this
+        format, is made of: what recomputing it replaces. Anything else is
+        somebody else's, and is not deleted. ``None`` when the format cannot
+        tell, because the directory itself is its store."""
+        names = {p.name for p in self.data_files(directory)}
+        if self.per_frame:
+            from apairo.core.naming import frame_stem_is_valid
+
+            if self.suffixes:  # 000000_hand.npy is another channel's
+                names = {n for n in names if frame_stem_is_valid(Path(n).stem)}
+            return names
+        if not self.extensions:
+            return None
+        named = {n for n in names if Path(n).stem == key}
+        return named or (names if len(names) == 1 else set())
 
     # ---------------------------------------------------------------- reading
 
@@ -346,7 +365,10 @@ def detect_format(directory: Path) -> Format | None:
     """The format of the channel stored in *directory*, or ``None``. Formats
     whose files are each a channel of their own (tables) answer only when no
     other format does. A format whose ``detect`` raises is skipped, with a
-    warning: one broken plugin must not make other datasets unreadable."""
+    warning: one broken plugin must not make other datasets unreadable. The
+    unfinished output of a preprocess run is no channel yet."""
+    if is_incomplete(directory):
+        return None
     ordered = sorted(formats(), key=lambda f: f.one_channel_per_file)  # stable
     for fmt in ordered:
         try:
