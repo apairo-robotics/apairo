@@ -244,6 +244,12 @@ class Format:
         nothing. Empty by default."""
         return []
 
+    def sample_warnings(self, directory: Path, files: list[str]) -> list[str]:
+        """What :meth:`sample_issues` would find odd but readable: ``status`` and
+        ``check`` list it, with the channel's name, and ``check`` still passes.
+        Same arguments. Empty by default."""
+        return []
+
     def declare_hints(self, directory: Path, meta: dict) -> list[str]:
         """Extra lines ``apairo declare`` writes under the channel (indented
         four spaces, commented unless confident). The filename ``key`` hint of

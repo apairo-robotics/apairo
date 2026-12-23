@@ -348,26 +348,36 @@ def _clock_coverage_issues(
     return issues
 
 
-def _sample_issues(seq_dir: Path, cfg: dict, cache: dict | None) -> list[str]:
-    """What each format's own look at a sample of the frames finds wrong."""
+def _sample_reports(
+    seq_dir: Path, cfg: dict, cache: dict | None
+) -> tuple[list[str], list[str]]:
+    """What each format's own look at a sample of the frames finds: issues, then
+    warnings. A file read by two channels gives its warning once."""
     issues: list[str] = []
+    warned: dict[str, list[str]] = {}
     for ch, meta in sorted(cfg.items()):
         fmt = find_format(meta.get("loader")) if isinstance(meta, dict) else None
         cdir = seq_dir / str(meta.get("directory", ch)) if fmt else None
         if fmt is None or cdir is None or not cdir.is_dir():
             continue
-        if not fmt.per_frame:
+        if fmt.per_frame:
+            files = _frame_facts(cdir, meta, meta["loader"], cache, _sharing(cfg, ch))[
+                1
+            ]
+            if files is None:
+                files = [f.name for f in fmt.data_files(cdir)]
+            if not files:
+                continue
+        else:
             array_file = meta.get("array_file")
-            issues += fmt.sample_issues(
-                ch, cdir, [str(array_file)] if array_file else []
-            )
-            continue
-        files = _frame_facts(cdir, meta, meta["loader"], cache, _sharing(cfg, ch))[1]
-        if files is None:
-            files = [f.name for f in fmt.data_files(cdir)]
-        if files:
-            issues += fmt.sample_issues(ch, cdir, files)
-    return issues
+            files = [str(array_file)] if array_file else []
+        issues += fmt.sample_issues(ch, cdir, files)
+        for text in fmt.sample_warnings(cdir, files):
+            warned.setdefault(text, []).append(ch)
+    return issues, [
+        f"channel {', '.join(repr(c) for c in chs)}: {text}"
+        for text, chs in warned.items()
+    ]
 
 
 def _channel_detail(
@@ -533,7 +543,8 @@ def _seq_info(seq_dir: Path, declare: Path | None = None) -> dict:
     issues += _clock_coverage_issues(
         seq_dir, loaded, cache, _declared_names(seq_dir, declare)
     )
-    issues += _sample_issues(seq_dir, loaded, cache)
+    sample_issues, sample_warnings = _sample_reports(seq_dir, loaded, cache)
+    issues += sample_issues
     issues += verify_views(seq_dir)
     if not issues and (refusal := _load_refusal(seq_dir, declare)):
         issues.append(refusal)
@@ -552,6 +563,7 @@ def _seq_info(seq_dir: Path, declare: Path | None = None) -> dict:
         "start": min(starts) if starts else None,
         "events": sum(c["frames"] or 0 for c in channels.values()),
         "issues": issues,
+        "warnings": sample_warnings,
     }
 
 
@@ -650,6 +662,7 @@ def _build_profiled_status(path: Path, cls) -> dict:
         "calibration": inv["calibration"],
         "events": events,
         "issues": issues,
+        "warnings": [],
     }
 
 
@@ -716,6 +729,7 @@ def _build_profiled_sequence_status(path: Path, cls, seq_id: str) -> dict | None
         "start": min(starts) if starts else None,
         "events": sum(c["frames"] or 0 for c in channels.values()),
         "issues": [],
+        "warnings": [],
     }
 
 
@@ -778,6 +792,7 @@ def _build_status(path: Path, declare: Path | None = None) -> dict | None:
     present: dict[str, set[str]] = {}  # non-transform channel -> sequences declaring it
     untracked: set[str] = set()
     issues: list[str] = list(manifest_issues)
+    warned: list[str] = []
     calibration: set[str] = set()
     events = 0
     for name, info in per.items():
@@ -791,6 +806,7 @@ def _build_status(path: Path, declare: Path | None = None) -> dict | None:
                 aliases[ch] = d["alias"]
         untracked.update(f"{name}/{u}" for u in info["untracked"])
         issues += [f"{name}: {i}" for i in info["issues"]]
+        warned += [f"{name}: {w}" for w in info["warnings"]]
         events += info["events"]
     for d in seq_dirs:
         calibration.update(read_calibration(d))
@@ -834,6 +850,7 @@ def _build_status(path: Path, declare: Path | None = None) -> dict | None:
         "calibration": sorted(calibration),
         "events": events,
         "issues": issues,
+        "warnings": warned,
     }
 
 
@@ -989,6 +1006,8 @@ def _print_status(s: dict, show_tf: bool = False, show_missing: bool = False) ->
     print(f"issues      {'none' if not s['issues'] else ''}")
     for issue in s["issues"]:
         print(f"            - {issue}")
+    for i, warning in enumerate(s.get("warnings") or []):
+        print(f"{'warnings' if i == 0 else '':<12}- {warning}")
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -1055,9 +1074,11 @@ def _external_declare_issues(path: Path, declare: str) -> list[str]:
     return [f"{d.name}: {i}" for d in seq_dirs for i in verify_declaration(f, d)]
 
 
-def _check_issues(path: Path, declare: Path | None = None) -> list[str] | None:
-    """All version-1 schema / consistency issues for a dataset, or ``None`` if
-    *path* is not an apairo dataset.
+def _check_issues(
+    path: Path, declare: Path | None = None
+) -> tuple[list[str], list[str]] | None:
+    """All version-1 schema / consistency issues for a dataset, and the warnings
+    beside them, or ``None`` if *path* is not an apairo dataset.
 
     Reuses the (profile-aware) ``status`` reading to validate channels, then adds
     the optional manifest and calibration files. *declare* is an external
@@ -1079,7 +1100,7 @@ def _check_issues(path: Path, declare: Path | None = None) -> list[str] | None:
         refusal = _load_refusal(path, declare)
         if refusal is not None:
             issues.append(refusal)
-    return issues
+    return issues, list(status.get("warnings") or [])
 
 
 @contextlib.contextmanager
@@ -1150,28 +1171,38 @@ def cmd_check(args: argparse.Namespace) -> int:
     if not path.is_dir():
         print(f"Not a directory: {path}", file=sys.stderr)
         return 2
-    issues = _check_issues(
+    found = _check_issues(
         path, Path(args.declare).expanduser() if args.declare else None
     )
-    if issues is None:
+    if found is None:
         print(
             f"'{path}' is not an apairo dataset (no .apairo, no sequences). "
             f"Run `apairo init` to set it up.",
             file=sys.stderr,
         )
         return 1
+    issues, warned = found
     if args.declare:
         issues += _external_declare_issues(path, args.declare)
     if args.json:
         print(
-            json.dumps({"ok": not issues, "issues": issues}, indent=2, sort_keys=True)
+            json.dumps(
+                {"ok": not issues, "issues": issues, "warnings": warned},
+                indent=2,
+                sort_keys=True,
+            )
         )
-    elif not issues:
-        print("OK -- no issues")
     else:
-        print(f"{len(issues)} issue{'s' if len(issues) != 1 else ''}:")
-        for issue in issues:
-            print(f"  - {issue}")
+        if issues:
+            print(f"{len(issues)} issue{'s' if len(issues) != 1 else ''}:")
+            for issue in issues:
+                print(f"  - {issue}")
+        else:
+            print("OK -- no issues")
+        if warned:
+            print(f"{len(warned)} warning{'s' if len(warned) != 1 else ''}:")
+            for warning in warned:
+                print(f"  - {warning}")
     return 1 if issues else 0
 
 

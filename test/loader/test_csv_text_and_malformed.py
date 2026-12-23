@@ -4,6 +4,7 @@ odometry tables)."""
 
 import contextlib
 import io
+import json
 import warnings
 
 import numpy as np
@@ -206,7 +207,34 @@ def test_status_and_check_report_a_malformed_table_without_a_frame_count(tmp_pat
     assert code == 1 and "T.csv:3" in out, out
 
 
-def test_check_reports_subnormal_lines(tmp_path):
+def test_check_warns_of_subnormal_lines_and_passes(tmp_path):
+    # The table reads as written: something to look at, not a refusal.
     seq, decl = _declared(tmp_path, "t,x,y\n" + SUBNORMAL)
     code, out = _cli("check", seq, "--declare", decl)
-    assert code == 1 and "T.csv:3" in out and "subnormal" in out, out
+    assert code == 0 and "T.csv:3" in out and "subnormal" in out, out
+    code, out = _cli("check", seq, "--declare", decl, "--json")
+    report = json.loads(out)
+    assert code == 0 and report["ok"] and report["issues"] == []
+    assert len(report["warnings"]) == 1 and "T.csv:3" in report["warnings"][0]
+
+
+def test_status_lists_subnormal_lines_apart_from_the_issues(tmp_path):
+    seq, decl = _declared(tmp_path, "t,x,y\n" + SUBNORMAL)
+    _, out = _cli("status", seq, "--declare", decl, "--json")
+    status = json.loads(out)
+    assert status["issues"] == [] and "T.csv:3" in status["warnings"][0]
+    _, out = _cli("status", seq, "--declare", decl)
+    assert "T.csv:3" in out and "issues      none" in out, out
+
+
+def test_the_warnings_of_a_root_name_their_sequence(tmp_path):
+    for name in ("s1", "s2"):
+        (tmp_path / name).mkdir()
+        _declared(tmp_path / name, "t,x,y\n" + SUBNORMAL)
+    root = tmp_path / "root"
+    root.mkdir()
+    for name in ("s1", "s2"):
+        next(d for d in (tmp_path / name).iterdir() if d.is_dir()).rename(root / name)
+    decl = next(f for f in (tmp_path / "s1").iterdir() if f.is_file())
+    code, out = _cli("check", root, "--declare", decl)
+    assert code == 0 and "s1: " in out and "s2: " in out, out

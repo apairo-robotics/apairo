@@ -247,10 +247,11 @@ def _check_apairo_check(work: Path, declared: Path | None, problems: list[str]) 
     external declaration validated against it."""
     from apairo.cli import _check_issues, _external_declare_issues
 
-    issues = _check_issues(work, declared)
-    if issues is None:
+    found = _check_issues(work, declared)
+    if found is None:
         problems.append("apairo check does not recognize it as a dataset")
         return
+    issues, _ = found  # a warning is not a problem of the declaration
     if declared is not None:
         issues += _external_declare_issues(work, str(declared))
     problems.extend(f"apairo check: {issue}" for issue in issues)

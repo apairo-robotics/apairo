@@ -307,7 +307,7 @@ class CsvFormat(Format):
                     ) from exc
             raise
 
-    def sample_issues(self, key: str, directory: Path, files: list[str]) -> list[str]:
+    def sample_warnings(self, directory: Path, files: list[str]) -> list[str]:
         # The whole table is searched, not a sample: a few bad lines are anywhere.
         try:
             path = CSVLoader._locate(directory, files[0] if files else None)
@@ -316,7 +316,7 @@ class CsvFormat(Format):
             return []  # loading says why
         if found is None:
             return []
-        return [f"channel '{key}': {subnormal_report(path, *found)}"]
+        return [subnormal_report(path, *found)]
 
     def facts(
         self, directory: Path, meta: dict, files: list[str] | None = None

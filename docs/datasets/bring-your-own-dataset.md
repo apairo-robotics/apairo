@@ -198,7 +198,8 @@ Tables are read as published:
   refusal.
 - **Subnormal values** (below 2.2e-308, such as `6.9e-310`) are what
   uninitialised memory prints. They are read as written; loading warns and
-  `status` and `check` list them, with the first line concerned. `nan` is taken
+  `status` and `check` list them as warnings, with the first line concerned;
+  `check` still passes. `nan` is taken
   as a missing value and says nothing.
 
 A table that sits beside the channel directories rather than in one — TUM RGB-D's
