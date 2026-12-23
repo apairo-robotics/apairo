@@ -357,6 +357,9 @@ class AbstractDataset(ABC):
         """Independent branch of this dataset: a shallow copy sharing loaders
         and indices but owning its transform pipeline."""
         clone = copy.copy(self)
+        # copy() goes through __getstate__, which drops what a pickled copy
+        # does without (the recipe behind a cache); a branch keeps it all.
+        clone.__dict__.update(self.__dict__)
         clone._pipeline = list(getattr(self, "_pipeline", []))
         clone._drop_keys = set(getattr(self, "_drop_keys", set()))
         return clone

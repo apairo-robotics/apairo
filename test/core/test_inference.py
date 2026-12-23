@@ -515,6 +515,19 @@ def test_inference_of_a_cache_ignores_steps_added_to_the_parent_after_cache():
     assert np.array_equal(_values(view, "lidar"), _values(cached, "lidar"))
 
 
+def test_a_step_added_to_a_cache_keeps_the_chain_behind_it():
+    """transform() on a cached dataset returns a copy that must keep the recipe
+    behind the cache. The copy went through the pickling hook, which drops it,
+    so on() took the cache for a source and refused to replay the chain.
+    """
+    ds = _stream().synchronize(reference="lidar")
+    cached = ds.transform("lidar", Scale(2.0), in_place=False).cache()
+    view = cached.transform("lidar", Scale(10.0), in_place=False).inference("lidar")
+    assert view.chain.sources == ["StreamDataset"]
+    replayed = view.chain.on(_stream())
+    assert np.array_equal(replayed[-1].data["lidar"], view[-1].data["lidar"])
+
+
 def _sync_streams(keys=("lidar", "pose", "cam")):
     t = np.arange(6) * 0.1
     streams = {

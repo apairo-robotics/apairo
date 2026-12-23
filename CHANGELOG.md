@@ -77,6 +77,9 @@ Each comes with a test built from the case that hit it.
 
 ### Fixed
 
+- `transform(..., in_place=False)` on a cached dataset keeps the recipe behind
+  the cache: the copy lost it, and `inference(...).on(source)` and `save()`
+  took the cache for a source built directly and refused.
 - **`load_chain()` no longer runs what a chain file assembles.** A crafted
   file built a dataset whose first frame, read at load time, chained private
   helpers of apairo into writing a Python file and running it, with no
