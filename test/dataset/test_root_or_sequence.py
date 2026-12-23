@@ -337,3 +337,48 @@ def test_a_zarr_group_is_not_an_array(tmp_path, zarr_format):
     assert detect_format(tmp_path / "ep0") is None
     assert detect_format(tmp_path / "ep0" / "imu").name == "zarr"
     assert directory_role(tmp_path) == "root"
+
+
+# ── init on a directory whose registry names no channel ──────────────────────
+
+_TABLE = "  x: {loader: npy, directory: '.', array_file: t.npy, key: {file: t.txt}}\n"
+
+
+def _loaded_through(tmp_path):
+    """A sequence only an external declaration reads, once loaded: its registry
+    is written, empty."""
+    seq = tmp_path / "ds"
+    (seq / "readme").mkdir(parents=True)
+    np.save(seq / "t.npy", np.zeros((3, 2)))
+    (seq / "t.txt").write_text("0\n1\n2\n")
+    decl = tmp_path / "decl.yaml"
+    _declare(decl, _TABLE)
+    RawDataset(seq, declare=decl)
+    assert read_config(seq)["channels"] == {}
+    return seq, decl
+
+
+def test_init_refuses_a_directory_without_channel_even_once_loaded(tmp_path, capsys):
+    from apairo.cli import main
+
+    seq, _ = _loaded_through(tmp_path)
+    with pytest.raises(SystemExit) as done:
+        main(["init", str(seq)])
+    assert done.value.code == 1
+    assert "has no channels" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("where", ["in the tree", "given"])
+def test_init_accepts_an_empty_registry_beside_a_declaration(tmp_path, capsys, where):
+    from apairo.cli import main
+
+    seq, decl = _loaded_through(tmp_path)
+    if where == "given":
+        args = ["--declare", str(decl)]
+    else:
+        _declare(seq / "apairo.yaml", _TABLE)
+        args = []
+    with pytest.raises(SystemExit) as done:
+        main(["init", str(seq), *args])
+    assert not done.value.code
+    assert "up to date" in capsys.readouterr().out
