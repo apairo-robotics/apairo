@@ -117,6 +117,12 @@ make typecheck      # mypy — must stay at zero errors (CI gate)
 - Every behaviour fix ships with a regression test that fails without it.
 - Docstrings are Google style and are rendered by mkdocs — new public API
   must appear in `docs/api/reference.md`.
+- The docs build (`pip install -e ".[docs]"`, then `mkdocs build --strict`)
+  reads the satellite repositories for the Ecosystem pages: clone
+  `apairo_ros`, `apairo_transform`, `apairo_preprocess` and `apairo_visu`
+  beside this one, or set `APAIRO_SATELLITES` to the folder that holds them.
+  It runs the scripts of `apairo_transform/examples/`, each as
+  `<script> <root> --dataset semantic_kitti`.
 - Keep PRs single-purpose. Deleting dead code is a contribution.
 
 ## Versioning

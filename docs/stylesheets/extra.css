@@ -5,3 +5,8 @@
   --md-primary-fg-color--dark:  #232C36;
   --md-accent-fg-color:         #DDA42A;
 }
+
+/* A recording per theme (material's #only-light hash covers images only). */
+.studio-recording { width: 100%; height: auto; border-radius: 4px; }
+[data-md-color-scheme="default"] .studio-recording.only-dark,
+[data-md-color-scheme="slate"] .studio-recording.only-light { display: none; }

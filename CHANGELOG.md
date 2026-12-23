@@ -212,6 +212,15 @@ files are deleted.
 - Code that already assigned the result, or passed `in_place=`, does not
   change.
 
+### Documentation
+
+- An **Ecosystem** tab: one page each for `apairo_ros`, `apairo_transform`,
+  `apairo_preprocess` and `apairo_visu`, with their API and examples taken
+  from their repositories when the site is built (weekly, and at each push).
+- The `apairo_transform` examples are run by the docs build, on
+  `mini_semantic_kitti`, and their output is shown: one that fails, fails the
+  build.
+
 ### From running apairo on eleven public datasets (2026-12-09)
 
 Each comes with a test built from the case that hit it.

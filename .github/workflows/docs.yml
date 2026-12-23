@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # The Ecosystem pages are built from the satellites' repositories: a change
+  # there reaches the site at the next build of the core, at worst this one.
+  schedule:
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
@@ -17,22 +21,51 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # The satellites are checked out beside the core, where the docs hook
+    # looks for them (docs_hooks/ecosystem.py).
+    defaults:
+      run:
+        working-directory: apairo
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: apairo
+
+      - uses: actions/checkout@v4
+        with:
+          repository: apairo-robotics/apairo_ros
+          path: apairo_ros
+
+      - uses: actions/checkout@v4
+        with:
+          repository: apairo-robotics/apairo_transform
+          path: apairo_transform
+
+      - uses: actions/checkout@v4
+        with:
+          repository: apairo-robotics/apairo_preprocess
+          path: apairo_preprocess
+
+      - uses: actions/checkout@v4
+        with:
+          repository: apairo-robotics/apairo_visu
+          path: apairo_visu
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      # apairo_transform is the one the build runs (its examples); the others
+      # are only read.
       - name: Install
-        run: pip install -e ".[docs]"
+        run: pip install -e ".[docs]" -e ../apairo_transform
 
       - name: Build site
         run: mkdocs build --strict
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: apairo/site
 
   deploy:
     needs: build

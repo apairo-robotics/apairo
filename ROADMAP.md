@@ -38,9 +38,9 @@ about a day, **M** a few days, **L** a week or more.
 | U3 | KITTI Odometry through `SemanticKittiDataset` | S | after 0.9.0 | structure checked, real sequence owed |
 | U4 | "KITTI" names KITTI only; when to use which storage | M | W44–W45 | ✅ in 0.9.0 |
 | U5 | Satellites on PyPI, then `apairo[ros]` and the like | M | after 0.9.0 | ✅ on PyPI, now `apairo-transform` 0.3.1, `apairo-visu` 0.1.1, `apairo-ros` 0.1.1 and `apairo-preprocess` 0.3.0; extras in 0.10.0 |
-| D1 | One docs site for the ecosystem, built from the satellites | M | December | planned |
-| D2 | Executed examples for `apairo_transform` | S | December | planned |
-| D3 | A screen recording of `apairo studio` | S | December | planned |
+| D1 | One docs site for the ecosystem, built from the satellites | M | December | built on `docs/ecosystem-site`, not merged; satellite READMEs remain |
+| D2 | Executed examples for `apairo_transform` | S | December | built on `docs/ecosystem-site`, not merged |
+| D3 | A screen recording of `apairo studio` | S | December | built, not merged |
 | D4 | Studio live on a Hugging Face Space | M | after JOSS | planned |
 | D5 | Real-data results for `apairo_preprocess` | M | after JOSS | planned |
 | J | JOSS track (in `apairo_paper`) | — | W47–W49 | planned |
@@ -386,6 +386,13 @@ D1–D3 follow 0.9.0; D4 and D5 follow the JOSS submission.
   repository, not copied.
 - **Placement.** Core docs and `docs.yml`; the satellite READMEs.
 - **Depends on.** U2, R8.
+- **Log.** 2026-12-23: built on `docs/ecosystem-site`, not merged. The pages,
+  the hook (`docs_hooks/ecosystem.py`) and `docs.yml` with the four checkouts
+  and a weekly build; `mkdocs build --strict` passed here against both the
+  satellites' `main` and their unmerged branches, not yet in CI. Remaining:
+  shorten the four READMEs to the install line and a link; move or drop
+  `apairo_visu/docs/` and `apairo_huggingface/docs/`; `apairo_ros` has no
+  `examples/`, so its page has none.
 
 ### D2. Executed examples for `apairo_transform`
 
@@ -402,6 +409,12 @@ D1–D3 follow 0.9.0; D4 and D5 follow the JOSS submission.
   cannot download.
 - **Done when.** A wrong example fails the docs build.
 - **Placement.** `apairo_transform/examples`, core docs.
+- **Log.** 2026-12-23: built on `docs/ecosystem-site`, not merged. The hook
+  runs the four scripts (no `markdown-exec`), which already took a dataset
+  root: `apairo_transform` is unchanged. The figure is drawn by
+  `docs_hooks/bev.py`. A script that raises fails the build; one that prints a
+  wrong result does not (on `apairo_transform`'s `main`, `labels.py` shows
+  every class as 0 on this fixture).
 - **Depends on.** D1.
 
 ### D3. A screen recording of `apairo studio`
@@ -418,6 +431,13 @@ D1–D3 follow 0.9.0; D4 and D5 follow the JOSS submission.
   committed.
 - **Placement.** Core docs (the Studio page from D1).
 - **Depends on.** D1.
+- **Log.** 2026-12-23: built, not merged. Light and dark MP4 (21 s, under
+  0.4 MB each, with posters) of the `mini_tartan` fixture (TartanDrive v2,
+  CC BY 4.0) on the `apairo_visu` page of `docs/ecosystem-site`; recorded by
+  `scripts/record_studio.py` on `apairo_visu`'s `fix/review-2026-12-23`,
+  whose fixes it needs (on `main` a click on a graph node does nothing).
+  Remaining: merge both branches; the script link on the page resolves once
+  `apairo_visu` is merged.
 
 ### D4. Studio live on a Hugging Face Space
 
