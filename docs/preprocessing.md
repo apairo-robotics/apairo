@@ -226,10 +226,21 @@ By default, `run_preprocess` raises `FileExistsError` if an output channel's dir
 Goose3DDataset.run_preprocess(preprocessor, "/data/goose", overwrite=True)
 ```
 
+`reuse=True` skips an output whose recorded recipe is unchanged and recomputes
+one whose recipe changed. It never replaces a channel `run_preprocess` did not
+write, such as labels written with `ChannelWriter`: that takes `overwrite=True`.
+
+Everything is checked before anything is deleted. A run is refused, and leaves
+the disk as it was, when the output directory holds data apairo did not write,
+files that are not part of the output, or another channel (a suffixed
+`000000_hand.npy`), when it is a symbolic link, and when another run is writing
+the same output. A recomputed channel keeps its `alias`, `latency` and `frame`.
+
 A run that stops before the end (an error, Ctrl-C, a killed process) leaves
 no output behind: what it was writing is removed, at once or by the next run,
-which then starts over without any flag. Data apairo did not write is never
-removed.
+which then starts over without any flag. Until then a killed run's output, like
+that of a run still going, holds a `.apairo-incomplete` file: `apairo check`
+reports it, `init` skips it, and loading that channel by name is an error.
 
 ---
 
