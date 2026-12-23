@@ -40,8 +40,8 @@ print(len(ds))              # total events across all channels
 
 sample = ds[42]
 print(sample.timestamp)             # float  -- seconds
-print(list(sample.data.keys()))     # ["velodyne_0"]  -- exactly one channel per event
-print(sample.data["velodyne_0"].shape)
+(channel, value), = sample.data.items()   # exactly one channel per event
+print(channel, value.shape)               # e.g. velodyne_0 (N, 3)
 ```
 
 ## The Sample object

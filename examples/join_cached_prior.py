@@ -37,8 +37,12 @@ def ground_height_above(pts):
 
 
 def random_dropout(rate=0.05):
-    def _fn(pts):
-        return pts[np.random.rand(len(pts)) > rate]
+    def _fn(sample):
+        # one mask for every per-point channel, so they stay aligned
+        keep = np.random.rand(len(sample.data["lidar"])) > rate
+        for key in ("lidar", "labels", "ground_prior"):
+            sample.data[key] = sample.data[key][keep]
+        return sample
 
     return _fn
 
@@ -61,24 +65,20 @@ print(f"  cached {len(ds_cached)} frames")
 
 
 # ---------------------------------------------------------------------------
-# 2. Live dataset — stochastic augments re-run every epoch
+# 2. Live dataset — the raw channels, read from disk
 # ---------------------------------------------------------------------------
 
-ds_live = (
-    Rellis3DDataset(ROOT, keys=["lidar", "labels"])
-    .split("train")
-    .transform("lidar", random_dropout(rate=0.05))
-)
+ds_live = Rellis3DDataset(ROOT, keys=["lidar", "labels"]).split("train")
 
 
 # ---------------------------------------------------------------------------
-# 3. Join: per-index channel merge
+# 3. Join: per-index channel merge, then the stochastic augment
 #    ds_live[i].data  → {"lidar": ..., "labels": ...}
 #    ds_cached[i].data → {"ground_prior": ...}
 #    combined[i].data  → all three keys
 # ---------------------------------------------------------------------------
 
-ds_train = ds_live.join(ds_cached)
+ds_train = ds_live.join(ds_cached).transform(random_dropout(rate=0.05))
 
 sample = ds_train[0]
 print(f"lidar        : {sample.data['lidar'].shape}")

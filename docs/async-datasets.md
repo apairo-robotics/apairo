@@ -349,7 +349,10 @@ _PROFILE = Path(__file__).parent / "my_profile.yaml"
 
 class MyDataset(AsyncLayoutDataset, ConfigurableDataset):
     def __init__(self, directory, keys=None):
-        super().__init__(directory=directory, keys=keys or [], dataset_profile=_PROFILE)
+        # with a profile file, keys=None is refused: default to the fixed set
+        super().__init__(
+            directory=directory, keys=keys or ["lidar"], dataset_profile=_PROFILE
+        )
 
     def _bootstrap_config(self, sequence_dir):
         # Return initial .apairo content when file doesn't exist yet

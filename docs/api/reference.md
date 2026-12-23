@@ -194,6 +194,8 @@ writes a tar archive of JPEG frames, which the `img` format does not read; the
 `img` format writes PNG frames.
 
 ```python
+from pathlib import Path
+
 from apairo import WRITERS
 
 writer = WRITERS["npy"]()
@@ -211,6 +213,8 @@ Keyed by loader name (`"npy"`, `"bin"`, `"img"`).
 Each entry is a `Callable[[Path], np.ndarray]`.
 
 ```python
+from pathlib import Path
+
 from apairo import DERIVED_LOADERS
 
 tensor = DERIVED_LOADERS["npy"](Path("/data/output/000000.npy"))

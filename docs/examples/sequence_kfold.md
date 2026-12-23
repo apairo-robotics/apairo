@@ -11,6 +11,8 @@
 Remove frames with too few traversable points.  The per-channel form of `filter()` loads only `trav_gt` during the sweep, skipping lidar I/O entirely.  Save the result so subsequent runs skip the sweep.
 
 ```python
+from pathlib import Path
+
 import numpy as np
 from apairo import Rellis3DDataset
 
@@ -36,6 +38,7 @@ After filtering, ask which sequences are still represented.  Then partition *tho
 ```python
 seq_ids = np.unique(ds_filtered.frame_sequence_ids)
 
+k     = 5
 rng   = np.random.default_rng(seed=42)
 order = rng.permutation(len(seq_ids))
 folds = np.array_split(order, k)
@@ -48,7 +51,6 @@ folds = np.array_split(order, k)
 ```python
 from torch.utils.data import DataLoader
 
-k = 5
 for fold_idx, val_order in enumerate(folds):
     train_order = np.concatenate([folds[j] for j in range(k) if j != fold_idx])
 

@@ -2,13 +2,13 @@
 
 **Scenario:** You want to train on RELLIS-3D, GOOSE-3D, and SemanticKITTI simultaneously.  Each dataset has its own sensor, so intensity statistics differ.  RELLIS is also 3× smaller than the others.
 
-**APIs:** `concat()`, `repeat()`, per-channel `transform()`, sample-level `transform()`.
+**APIs:** `concat()`, `repeat()`, per-channel `transform()`, `select()`.
 
 ---
 
 ## Dataset-specific normalisation before concat
 
-Apply normalisation *per source* before merging so that each sensor's intensity distribution is centred the same way.  `ConcatDataset` takes the key intersection — rename GOOSE's `trav_label` to `trav_gt` first so all three sources expose the same schema.
+Apply normalisation *per source* before merging so that each sensor's intensity distribution is centred the same way.  `ConcatDataset` takes the key intersection — publish GOOSE's `trav_label` as `trav_gt` first so all three sources expose the same schema. The new name has to be declared (`output=`, then `select()`): renaming the entry inside `sample.data` leaves `.keys` unchanged, and `concat()` would drop the labels.
 
 ```python
 from pathlib import Path
@@ -22,11 +22,8 @@ def normalize_intensity(mean, std):
         return pts
     return _fn
 
-def rename_key(src, dst):
-    def _fn(sample):
-        sample.data[dst] = sample.data.pop(src)
-        return sample
-    return _fn
+def identity(labels):
+    return labels
 
 ds_rellis = (
     Rellis3DDataset("/data/RELLIS", keys=["lidar", "trav_gt"])
@@ -37,7 +34,8 @@ ds_rellis = (
 ds_goose = (
     Goose3DDataset("/data/GOOSE_3D/train", keys=["lidar", "trav_label"])
     .transform("lidar", normalize_intensity(mean=0.52, std=0.21))
-    .transform(rename_key("trav_label", "trav_gt"))
+    .transform("trav_label", identity, output="trav_gt")
+    .select(["lidar", "trav_gt"])
 )
 
 ds_kitti = (

@@ -57,6 +57,29 @@ All notable changes to apairo are documented here. The format is based on
 - Opening a profiled dataset with a `times.txt` longer than its frames checks it
   once per sequence, not once per frame.
 
+### The command line and the documentation (2026-12-23)
+
+- `apairo check` accepts an `array_file` glob matching one file for the `hdf5`
+  and `video` loaders, as loading does (the copy written by `apairo export
+  --declare reassemble` failed it).
+- `apairo status` on a root reads the sequences listed in
+  `.apairo/dataset.yaml`, as loading does, and reports the manifest's issues.
+- A sidecar or declaration that is not YAML, not UTF-8, or names a channel
+  with a non-string (`0:`) raises `ConfigError` naming the file, and the CLI
+  prints it instead of a traceback.
+- `apairo export` on a profiled dataset says that it covers the `RawDataset`
+  family only, instead of an empty message.
+- Documentation snippets that were false: the cross-dataset example dropped the
+  labels of all three datasets (renaming inside `sample.data` leaves `.keys`
+  unchanged); the cached-prior example dropped lidar points without their
+  labels; the preprocessing page addressed a GOOSE sequence instead of the root
+  and previewed a preprocessor without its input; the `AsyncLayoutDataset`
+  subclass recipe failed without `keys`; `DataLoader` without `collate_fn` on
+  the filter and combining pages; missing names in the k-fold example; channels
+  that did not exist on the synchronization page; a missing `Path` import in the API
+  reference. The snippets of `README.md`
+  and `docs/` now run in the test suite.
+
 ### From running apairo on eleven public datasets (2026-12-09)
 
 Each comes with a test built from the case that hit it.

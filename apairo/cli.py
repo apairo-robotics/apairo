@@ -61,6 +61,7 @@ from apairo.core.formats import Facts, Format, find_format, get_format
 from apairo.core.keys import epoch_unit
 from apairo.core.naming import channel_frame_files
 from apairo.core.profiled_dataset import ProfiledDataset
+from apairo.core.utils.exceptions import KeysEmptyError
 from apairo.core.views import read_views, verify_views
 from apairo.dataset.async_layout.dataset import (
     NoNewChannels,
@@ -711,7 +712,14 @@ def _build_status(path: Path, declare: Path | None = None) -> dict | None:
             **_seq_info(path, declare),
         }
 
+    # Loading reads the sequences the manifest lists, when it lists any.
     seq_dirs = _sequence_dirs(path, declare)
+    manifest = read_manifest(path)
+    manifest_issues = verify_manifest(path)
+    listed = manifest.get("sequences")
+    if isinstance(listed, list) and listed:
+        on_disk = {d.name: d for d in seq_dirs}
+        seq_dirs = [on_disk[s] for s in listed if isinstance(s, str) and s in on_disk]
     if not seq_dirs:
         return None
     per = {d.name: _seq_info(d, declare) for d in seq_dirs}
@@ -721,7 +729,7 @@ def _build_status(path: Path, declare: Path | None = None) -> dict | None:
     aliases: dict = {}
     present: dict[str, set[str]] = {}  # non-transform channel -> sequences declaring it
     untracked: set[str] = set()
-    issues: list[str] = []
+    issues: list[str] = list(manifest_issues)
     calibration: set[str] = set()
     events = 0
     for name, info in per.items():
@@ -762,7 +770,6 @@ def _build_status(path: Path, declare: Path | None = None) -> dict | None:
         for name in per
     }
 
-    manifest = read_manifest(path)
     return {
         "name": manifest.get("name", path.name),
         "class": "RawDataset",
@@ -1011,7 +1018,7 @@ def _check_issues(path: Path, declare: Path | None = None) -> list[str] | None:
     if status is None:
         return None
     issues = list(status.get("issues", []))
-    issues += verify_manifest(path)
+    issues += [i for i in verify_manifest(path) if i not in issues]
     issues += verify_calibration(path)
     # Generic roots can carry per-sequence calibration; profiled roots keep it at
     # the root (covered above) and expose no generic sequence dirs here.
@@ -1387,6 +1394,15 @@ def cmd_export(args: argparse.Namespace) -> int:
         if args.sequences:
             ds = ds.filter_sequences(args.sequences)
         out = ds.export(args.dest, overwrite=args.overwrite, link=args.link)
+    except KeysEmptyError:
+        print(
+            f"export failed: no channel to export under '{src}'. `apairo export` "
+            f"covers the RawDataset family only (folders of channel directories); "
+            f"a profiled dataset's own layout (SemanticKITTI, Rellis-3D, GOOSE) "
+            f"is not exported.",
+            file=sys.stderr,
+        )
+        return 1
     except (FileNotFoundError, ValueError, FileExistsError, KeyError) as exc:
         print(f"export failed: {exc}", file=sys.stderr)
         return 1
