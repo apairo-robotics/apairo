@@ -148,8 +148,29 @@ def _count_files(channel_dir: Path) -> int:
     )
 
 
+def _sharing(cfg: dict, channel: str) -> dict:
+    """What the other channels on *channel*'s directory say about which frame
+    files are its own (the ``suffixes`` / ``base`` of
+    :func:`~apairo.core.naming.channel_frame_files`), as loading resolves it."""
+    meta = cfg.get(channel) or {}
+    directory = meta.get("directory", channel)
+    others = [
+        m
+        for k, m in cfg.items()
+        if k != channel and isinstance(m, dict) and m.get("directory", k) == directory
+    ]
+    if not meta.get("suffix"):
+        return {"suffixes": [m["suffix"] for m in others if m.get("suffix")]}
+    owners = [m for m in others if not (m.get("suffix") or m.get("array_file"))]
+    return {"base": owners[0] if owners else None}
+
+
 def _frame_facts(
-    cdir: Path, meta: dict, loader: str | None, cache: dict | None = None
+    cdir: Path,
+    meta: dict,
+    loader: str | None,
+    cache: dict | None = None,
+    sharing: dict | None = None,
 ) -> tuple[Facts, list[str] | None]:
     """What the channel's format says about it (frames, shape, dtype, and the
     span of a clock form of its own), read the way loading reads it -- with the
@@ -158,21 +179,21 @@ def _frame_facts(
     channel does not open; ``check`` reports why. *cache* keeps one reading per
     channel for the length of a ``status``, which asks twice."""
     if cache is None:
-        return _read_frame_facts(cdir, meta, loader)
-    key = (str(cdir), loader, json.dumps(meta, sort_keys=True, default=str))
+        return _read_frame_facts(cdir, meta, loader, sharing)
+    key = (str(cdir), loader, json.dumps([meta, sharing], sort_keys=True, default=str))
     if key not in cache:
-        cache[key] = _read_frame_facts(cdir, meta, loader)
+        cache[key] = _read_frame_facts(cdir, meta, loader, sharing)
     return cache[key]
 
 
 def _read_frame_facts(
-    cdir: Path, meta: dict, loader: str | None
+    cdir: Path, meta: dict, loader: str | None, sharing: dict | None = None
 ) -> tuple[Facts, list[str] | None]:
     fmt = find_format(loader)
     if fmt is None or not cdir.is_dir():
         return Facts(), None
     try:
-        files = channel_frame_files(fmt, cdir, meta)
+        files = channel_frame_files(fmt, cdir, meta, **(sharing or {}))
     except Exception:
         return Facts(), None
     try:
@@ -296,7 +317,10 @@ def _clock_coverage_issues(
             continue
         if clock is None:
             continue
-        n_frames = _frame_facts(cdir, meta, meta.get("loader"), cache)[0].frames
+        facts = _frame_facts(cdir, meta, meta.get("loader"), cache, _sharing(cfg, ch))[
+            0
+        ]
+        n_frames = facts.frames
         if n_frames is not None and n_frames != len(clock):
             issues.append(
                 f"channel '{ch}': {n_frames} frame(s) but {len(clock)} timestamp(s) "
@@ -323,7 +347,7 @@ def _sample_issues(seq_dir: Path, cfg: dict, cache: dict | None) -> list[str]:
         cdir = seq_dir / str(meta.get("directory", ch)) if fmt else None
         if fmt is None or cdir is None or not cdir.is_dir() or not fmt.per_frame:
             continue
-        files = _frame_facts(cdir, meta, meta["loader"], cache)[1]
+        files = _frame_facts(cdir, meta, meta["loader"], cache, _sharing(cfg, ch))[1]
         if files is None:
             files = [f.name for f in fmt.data_files(cdir)]
         if files:
@@ -332,7 +356,11 @@ def _sample_issues(seq_dir: Path, cfg: dict, cache: dict | None) -> list[str]:
 
 
 def _channel_detail(
-    seq_dir: Path, channel: str, meta: dict | None, cache: dict | None = None
+    seq_dir: Path,
+    channel: str,
+    meta: dict | None,
+    cache: dict | None = None,
+    sharing: dict | None = None,
 ) -> dict:
     """Per-channel facts for the channel directory ``seq_dir/channel``.
 
@@ -340,11 +368,14 @@ def _channel_detail(
     a colocated ``array_file``) is resolved through its ``directory`` field rather
     than the non-existent ``seq_dir/channel``."""
     subdir = meta.get("directory", channel) if meta else channel
-    return _channel_detail_dir(seq_dir / subdir, meta, cache)
+    return _channel_detail_dir(seq_dir / subdir, meta, cache, sharing)
 
 
 def _channel_detail_dir(
-    cdir: Path, meta: dict | None, cache: dict | None = None
+    cdir: Path,
+    meta: dict | None,
+    cache: dict | None = None,
+    sharing: dict | None = None,
 ) -> dict:
     """Per-channel facts for an explicit directory, all cheap: the format gives
     frames, shape and dtype (a listing, a header, the first frame); the clock --
@@ -353,7 +384,7 @@ def _channel_detail_dir(
     channel. Taking the directory explicitly lets a profiled dataset point this
     at a nested, resolved channel dir (canonical name != dir)."""
     loader = meta.get("loader") if meta else _detect_loader(cdir)
-    facts, files = _frame_facts(cdir, meta or {}, loader, cache)
+    facts, files = _frame_facts(cdir, meta or {}, loader, cache, sharing)
     ts = _read_timestamps(cdir)
     if meta and cdir.is_dir():
         # A declared key is the channel's clock, ahead of any timestamps.txt --
@@ -458,7 +489,9 @@ def _seq_info(seq_dir: Path, declare: Path | None = None) -> dict:
     )
     cache: dict = {}
     channels = {
-        k: _channel_detail(seq_dir, k, _with_owner_latency(k, v, cfg), cache)
+        k: _channel_detail(
+            seq_dir, k, _with_owner_latency(k, v, cfg), cache, _sharing(cfg, k)
+        )
         for k, v in sorted(cfg.items())
     }
     # A directory a declared channel reads (renamed by an alias, say) is tracked.
