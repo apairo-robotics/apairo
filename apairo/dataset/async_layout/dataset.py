@@ -466,6 +466,13 @@ class AsyncLayoutDataset(AbstractDataset):
         missing = set(keys) - set(self._files)
         if missing:
             raise KeyError(f"Keys not found in dataset directory: {missing}")
+        unregistered = sorted(set(keys) - set(self._profile))
+        if unregistered:
+            raise KeyError(
+                f"{', '.join(map(repr, unregistered))} is in '{directory}' but not "
+                f"registered: no loader is known for it. `apairo init {directory}` "
+                f"adds the channels .apairo/channels.yaml lacks."
+            )
 
         self._keys: list[str] = []
         self._set_keys(keys)

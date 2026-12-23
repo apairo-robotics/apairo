@@ -167,6 +167,10 @@ class ChannelWriter:
             tmp = self._cdir / "timestamps.txt.tmp"
             np.savetxt(tmp, np.array([self._ts[s] for s in stems]))
             os.replace(tmp, self._cdir / "timestamps.txt")
+        # Here, not at module level: the datasets import the writers.
+        from apairo.dataset.raw import RawDataset
+
+        RawDataset._seed_registry(self._seq_dir)
         register_channel(
             self._seq_dir,
             self._channel,
