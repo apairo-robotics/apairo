@@ -287,6 +287,4 @@ def test_can_write_refuses_what_does_not_read_back(fmt, array):
     """Review 2026-12-23: accepted, then refused or unreadable."""
     from apairo.core.formats import get_format
 
-    if fmt == "zarr" and array.dtype.itemsize == np.zeros(1, array.dtype.kind).itemsize:
-        pytest.skip("long double is double here")
     assert not get_format(fmt).can_write(array)

@@ -94,7 +94,7 @@ def parse_filename_key(
             return load_timestamps(path)
         # A sidecar in another unit (nanosecond epochs): read its cells as a
         # column key's, folded to seconds.
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         tokens = [t for t in (ln.split("#")[0].strip() for ln in lines) if t]
         return parse_column_key(tokens, spec, label=label)
 

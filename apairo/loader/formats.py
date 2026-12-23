@@ -224,9 +224,8 @@ class ZarrFormat(Format):
         }
 
     def can_write(self, array: np.ndarray) -> bool:
-        # Zarr has no type for a long double wider than a double.
-        limit = {"f": 8, "c": 16}.get(array.dtype.kind)
-        if limit is not None and array.dtype.itemsize > limit:
+        # Zarr has no type for a long double, even where it is as wide as a double.
+        if array.dtype.char in "gG":
             return False
         return array.ndim >= 1 and array.dtype != object
 

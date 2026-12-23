@@ -94,7 +94,7 @@ def load_timestamps(file):
     try:
         clock = np.atleast_1d(np.loadtxt(file))
     except ValueError as exc:
-        lines = Path(file).read_text().splitlines()
+        lines = Path(file).read_text(encoding="utf-8").splitlines()
         bad = next((i for i, ln in enumerate(lines, 1) if not _is_number(ln)), 1)
         shown = lines[bad - 1].strip() if bad <= len(lines) else ""
         raise ValueError(
@@ -132,5 +132,5 @@ def loads_timestamps(keys: list, files: dict) -> dict:
 
 def load_profile(profile_path: str | Path) -> dict:
     """Load a YAML loader-profile file (an empty file reads as ``{}``)."""
-    with open(profile_path) as f:
+    with open(profile_path, encoding="utf-8") as f:
         return yaml.safe_load(f) or {}

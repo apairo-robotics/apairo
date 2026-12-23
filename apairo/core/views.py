@@ -57,7 +57,7 @@ def read_views(seq_dir: str | Path) -> dict[str, dict]:
     if not path.is_file():
         return {}
     try:
-        data = yaml.safe_load(path.read_text()) or {}
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError:
         return {}  # `check` reports it (verify_views)
     views = data.get("views") if isinstance(data, dict) else None
@@ -71,7 +71,7 @@ def _registry_for_update(seq_dir: Path) -> dict[str, dict]:
     path = _registry_path(seq_dir)
     if path.is_file():
         try:
-            data = yaml.safe_load(path.read_text()) or {}
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         except yaml.YAMLError as exc:
             raise ConfigError(
                 f"{path} is not valid YAML ({getattr(exc, 'problem', exc)}); "
@@ -378,7 +378,7 @@ def verify_views(seq_dir: str | Path) -> list[str]:
     if not path.is_file():
         return []
     try:
-        data = yaml.safe_load(path.read_text()) or {}
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
         return [f"{VIEWS_FILE}: cannot parse: {exc}"]
     views = data.get("views") if isinstance(data, dict) else None
