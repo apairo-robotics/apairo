@@ -486,12 +486,13 @@ class SynchronizedView(AbstractDataset):
         else:  # nearest -- either side; ties favour the earlier event
             prev = np.clip(latest, 0, len(ts) - 1)
             nxt = np.clip(right, 0, len(ts) - 1)
-            nxt = np.searchsorted(ts, ts[nxt], side="right") - 1  # last of a stamp
             idx = np.where(
                 np.abs(ts[prev] - ref_ts) <= np.abs(ts[nxt] - ref_ts),
                 prev,
                 nxt,
             )
+            # on either side, the last of the events sharing the stamp
+            idx = np.searchsorted(ts, ts[idx], side="right") - 1
             valid = np.ones(len(ref_ts), dtype=bool)
 
         if not callable(strat):

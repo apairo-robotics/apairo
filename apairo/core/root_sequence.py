@@ -192,14 +192,18 @@ class RootSequenceMixin(_MixinBase):
         }
 
     def sequence(self, seq_id: str) -> SequenceView:
-        """Return a :class:`~apairo.core.sequence_view.SequenceView` for *seq_id*."""
+        """Return a :class:`~apairo.core.sequence_view.SequenceView` for *seq_id*:
+        its frames as this dataset gives them, transforms applied, as
+        ``ds[seq_id, i]`` does."""
         if not self._is_root:
             raise AttributeError("'sequence()' is only available on root datasets.")
         from apairo.core.sequence_view import SequenceView
 
-        for seq in self._sequences:
+        len(self)  # refuses a root whose keys are not loaded
+        for i, seq in enumerate(self._sequences):
             if seq._sequence_dir.name == seq_id:
-                return SequenceView(seq, range(len(seq)), seq_id)
+                start = int(self._cumulative_lengths[i])
+                return SequenceView(self, range(start, start + len(seq)), seq_id)
         raise KeyError(f"Sequence '{seq_id}' not found. Available: {self.sequence_ids}")
 
     @records("synchronize")
@@ -306,14 +310,13 @@ class RootSequenceMixin(_MixinBase):
         if isinstance(idx, tuple):
             seq_id, local_idx = idx
             # Local to the sequence, like ds.sequence(seq_id)[local_idx]: a
-            # negative index counts from its end, and it is loaded in the
-            # sequence itself, not read as a global index of the root.
+            # negative index counts from its end.
             view = self.sequence(seq_id)
             if local_idx < 0:
                 local_idx = from_end(local_idx, len(view))
             if not 0 <= local_idx < len(view):
                 raise IndexError(f"Index {local_idx} out of range [0, {len(view)})")
-            return view._parent._load(view._indices[local_idx])
+            return self._load(view._indices[local_idx])
         if not self._is_root:
             return super()._load(idx)
         seq_idx, local_idx = self._locate(idx)

@@ -1020,3 +1020,19 @@ def test_verify_manifest_checks_sequences(root_dataset):
     assert "'seq_a' is on disk but not listed" in issues
     _write_manifest(root, "x", [0, 1])
     assert "must be a list of directory names" in " ".join(verify_manifest(root))
+
+
+def test_a_sequence_of_a_root_applies_the_roots_transforms(tmp_path):
+    """CH-17, review of 2026-12-23: ds[id, i], documented as ds.sequence(id)[i],
+    applied the root's steps and ds.sequence(id)[i] did not."""
+    for s in range(2):
+        d = tmp_path / f"s{s}" / "a"
+        d.mkdir(parents=True)
+        for i in range(3):
+            np.save(d / f"{i:06d}.npy", np.array([10.0 * s + i]))
+        np.savetxt(d / "timestamps.txt", np.arange(3.0))
+    ds = RawDataset(tmp_path).transform("a", lambda x: -x, in_place=False)
+    view = ds.sequence("s1")
+    assert len(view) == 3
+    assert [s.data["a"][0] for s in view] == [-10.0, -11.0, -12.0]
+    assert view[-1].data["a"][0] == ds["s1", -1].data["a"][0] == -12.0

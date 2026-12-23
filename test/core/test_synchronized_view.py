@@ -561,3 +561,12 @@ def test_a_root_warns_once_per_dropping_channel(tmp_path):
         root.synchronize(reference="a", method={"a": "nearest"})
     msgs = [str(w.message) for w in record if "not in method=" in str(w.message)]
     assert len(msgs) == 1 and "across 3 sequences" in msgs[0]
+
+
+def test_nearest_before_the_first_event_takes_the_last_of_its_stamp(tmp_path):
+    """CH-15, review of 2026-12-23: before a channel's first event, the first
+    of the events sharing its stamp was taken."""
+    ds = _make_channels(tmp_path, {"a": [0.0, 5.0], "b": [1.0, 1.0, 1.0]})
+    with pytest.warns(UserWarning, match="repeated timestamps"):
+        view = ds.synchronize(reference="a", method="nearest")
+    assert view.frame_indices["b"].tolist() == [2, 2]
