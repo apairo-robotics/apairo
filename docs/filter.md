@@ -64,7 +64,8 @@ ds = ds.transform("lidar", Normalize())      # step 1 — on the full dataset
 view = ds.filter("trav_gt", lambda gt: ...)  # step 2 — restrict frames
 view = view.transform("lidar", Voxelize())   # step 3 — only on kept frames
 
-train = DataLoader(view, batch_size=4)
+# collate_fn=list: a batch is a list of Sample (torch's default collate refuses them)
+train = DataLoader(view, batch_size=4, collate_fn=list)
 ```
 
 Filters also chain:

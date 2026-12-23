@@ -148,7 +148,7 @@ class MyTartanDataset(apairo.TartanKittiDataset, IterableDataset):
     pass
 
 ds = MyTartanDataset("/data/tartan/seq", keys=["velodyne_0"])
-loader = DataLoader(ds, batch_size=1, num_workers=0, collate_fn=collate)  # collate: as above
+loader = DataLoader(ds, batch_size=1, num_workers=0, collate_fn=list)  # one event per Sample
 ```
 
 The one-line subclass is intentional -- you own this integration point and can add custom `collate_fn`, worker init, or sampling logic without touching the library.

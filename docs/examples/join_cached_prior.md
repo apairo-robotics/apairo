@@ -39,18 +39,12 @@ ds_cached = ds_prior.select(["ground_prior"]).cache()
 
 ## Live dataset with stochastic augments
 
-Create a separate instance for the raw channels.  Stochastic transforms registered here re-run every epoch — they are **not** cached.
+Create a separate instance for the raw channels.  Stochastic transforms registered after the join (below) re-run every epoch — they are **not** cached.
 
 ```python
-def random_dropout(rate=0.05):
-    def _fn(pts):
-        return pts[np.random.rand(len(pts)) > rate]
-    return _fn
-
 ds_live = (
     Rellis3DDataset("/data/RELLIS", keys=["lidar", "trav_gt"])
     .split("train")
-    .transform("lidar", random_dropout(rate=0.05))
 )
 ```
 
@@ -59,7 +53,16 @@ ds_live = (
 `join()` merges at access time.  Both sides must have the same length (same split, same root).
 
 ```python
-ds_train = ds_live.join(ds_cached)
+def random_dropout(rate=0.05):
+    def _fn(sample):
+        # one mask for every per-point channel, so they stay aligned
+        keep = np.random.rand(len(sample.data["lidar"])) > rate
+        for key in ("lidar", "trav_gt", "ground_prior"):
+            sample.data[key] = sample.data[key][keep]
+        return sample
+    return _fn
+
+ds_train = ds_live.join(ds_cached).transform(random_dropout(rate=0.05))
 # ds_train[i].data == {"lidar": ..., "trav_gt": ..., "ground_prior": ...}
 ```
 
@@ -83,7 +86,7 @@ for batch in loader:
 | Step | Runs | Cost |
 |---|---|---|
 | `ds_cached = …select(…).cache()` | Once at startup | Full deterministic pass |
-| `random_dropout` in `ds_live` | Every epoch, every frame | Negligible (numpy mask) |
+| `random_dropout` in `ds_train` | Every epoch, every frame | Negligible (numpy mask) |
 | `ground_prior` lookup in `ds_cached` | Every epoch, every frame | Single dict read |
 
 The up-front cost is paid once per training run, not once per epoch.

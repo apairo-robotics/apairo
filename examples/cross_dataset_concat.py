@@ -5,8 +5,8 @@ heterogeneous platforms:
 
   - Per-dataset normalization applied *before* concat (intensity statistics
     differ per sensor; normalise within each source, then merge).
-  - Key renaming via a sample-level transform so all three datasets expose the
-    same channel names before concat takes their intersection.
+  - Key renaming (publish under the new name, then select) so all three
+    datasets expose the same channels before concat takes their intersection.
   - repeat() to re-balance per-dataset contribution: upsample RELLIS ×3
     so it contributes the same number of frames as GOOSE.
   - A single DataLoader that draws uniformly from all three sources.
@@ -37,19 +37,15 @@ def normalize_intensity(mean, std):
     return _fn
 
 
-def rename_key(src, dst):
-    def _fn(sample):
-        sample.data[dst] = sample.data.pop(src)
-        return sample
-
-    return _fn
+def identity(labels):
+    return labels
 
 
 # ---------------------------------------------------------------------------
 # Per-dataset views
 #
 # Each source is normalised with its own sensor statistics, then its
-# traversability channel is renamed to "trav_gt" so ConcatDataset.keys
+# traversability channel is published as "trav_gt" so ConcatDataset.keys
 # (which takes the intersection) sees a consistent schema.
 # ---------------------------------------------------------------------------
 
@@ -63,7 +59,8 @@ ds_rellis = (
 ds_goose = (
     Goose3DDataset(GOOSE_ROOT, keys=["lidar", "trav_label"])
     .transform("lidar", normalize_intensity(mean=0.52, std=0.21))
-    .transform(rename_key("trav_label", "trav_gt"))
+    .transform("trav_label", identity, output="trav_gt")
+    .select(["lidar", "trav_gt"])
 )
 
 ds_kitti = SemanticKittiDataset(

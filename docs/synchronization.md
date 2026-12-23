@@ -53,15 +53,16 @@ changing the rate is a one-line edit, not a re-extraction:
 import numpy as np
 from apairo.utils import clock_from_distance
 
+ds = TartanKittiDataset(seq_dir, keys=["velodyne_0", "cmd", "gps_odom"])
 t0, t1 = ds.timestamps["velodyne_0"][[0, -1]]
 
 # Fixed rate: one frame every 100 ms
 ds_10hz = ds.synchronize(reference=np.arange(t0, t1, 0.1))
 
 # Spatial: one frame every 0.5 m travelled, from the odometry stream
-odom = ds.loaders["odom"]
+odom = ds.loaders["gps_odom"]
 odom_xy = np.stack([odom[i][:2] for i in range(len(odom))])  # x, y per row
-clock = clock_from_distance(ds.timestamps["odom"], odom_xy, step=0.5)
+clock = clock_from_distance(ds.timestamps["gps_odom"], odom_xy, step=0.5)
 ds_spatial = ds.synchronize(reference=clock)
 ```
 
@@ -81,6 +82,7 @@ Pass per-channel strategies as a dict; channels whose strategy is an
 ```python
 from apairo_transform.interp import LinearInterp, Se3Interp
 
+ds = TartanKittiDataset(seq_dir, keys=["velodyne_0", "cmd", "gicp_poses"])
 ds_sync = ds.synchronize(
     reference="velodyne_0",
     method={

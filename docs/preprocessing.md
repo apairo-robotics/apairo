@@ -32,13 +32,14 @@ class TraversabilityLabel(FramePreprocessor):
         return mask.astype(np.uint8)            # (N,)  uint8
 
 
-Goose3DDataset.run_preprocess(TraversabilityLabel(), "/data/goose/seq_001")
+# the dataset root (the directory holding lidar/ and labels/), not one sequence
+Goose3DDataset.run_preprocess(TraversabilityLabel(), "/data/goose")
 ```
 
 After running, the output is available as a loadable key:
 
 ```python
-ds = Goose3DDataset("/data/goose/seq_001", keys=["lidar", "trav_label"])
+ds = Goose3DDataset("/data/goose", keys=["lidar", "trav_label"])
 sample = ds[0]
 print(sample.data["trav_label"].shape)   # (N,) -- a numpy array
 ```
@@ -51,6 +52,7 @@ under its `output_key` at access time, nothing is written to disk. Iterate on
 the implementation, visualize a few frames, then materialize the same object:
 
 ```python
+ds = Goose3DDataset("/data/goose", keys=["lidar", "labels"])  # p reads "labels"
 p = TraversabilityLabel()
 preview = ds.transform(p, in_place=False)   # lazy, nothing written
 preview[42].data["trav_label"]              # computed on access — inspect, plot
