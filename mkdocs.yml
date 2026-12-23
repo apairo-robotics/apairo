@@ -37,6 +37,9 @@ extra_css:
 validation:
   anchors: warn
 
+hooks:
+  - docs_hooks/ecosystem.py
+
 plugins:
   - search
   - mkdocstrings:
@@ -97,6 +100,12 @@ nav:
     - Preprocessing: preprocessing.md
     - Inference & Deployment: inference.md
   - Command Line: cli.md
+  - Ecosystem:
+    - Overview: ecosystem/index.md
+    - apairo_ros: ecosystem/apairo_ros.md
+    - apairo_transform: ecosystem/apairo_transform.md
+    - apairo_preprocess: ecosystem/apairo_preprocess.md
+    - apairo_visu: ecosystem/apairo_visu.md
   - Examples:
     - Multi-dataset training: examples/cross_dataset_concat.md
     - Sequence k-fold CV: examples/sequence_kfold.md
