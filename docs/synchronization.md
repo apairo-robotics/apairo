@@ -187,6 +187,13 @@ ds_sync.load("image_left", 42)    # one image, the scan of frame 42 is not read
     registered on the *async* parent are not applied. Register transforms on
     the synchronized view instead, as above.
 
+## Computing a channel from a synchronization
+
+A preprocessor whose inputs are on different clocks runs over a synchronization:
+`run_preprocess(prep, seq, sync={"reference": "velodyne_0", "tolerance": 0.05})`.
+The output is a channel on the reference's clock, with the parameters recorded.
+See [Inputs on different clocks](preprocessing.md#inputs-on-different-clocks).
+
 ## Persisting a synchronization
 
 `synchronize()` recomputes its matching every session. To reuse exactly the

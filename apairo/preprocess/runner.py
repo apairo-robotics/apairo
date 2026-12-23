@@ -19,6 +19,7 @@ from apairo.core.preprocessor import (
     as_output_dict,
 )
 from apairo.core.sample import Sample
+from apairo.preprocess import sync as _sync
 
 if TYPE_CHECKING:
     from apairo.core.preprocessor import Preprocessor
@@ -292,7 +293,9 @@ def _outputs_to_numpy(preprocessor, result) -> dict[str, np.ndarray]:
     return {k: _to_numpy(v) for k, v in as_output_dict(preprocessor, result).items()}
 
 
-def _recipe_key(preprocessor, output_format: str | None = None) -> str:
+def _recipe_key(
+    preprocessor, output_format: str | None = None, sync: dict | None = None
+) -> str:
     """A content hash of the preprocessor's *declared* configuration -- the
     identity of what it produces. Only explicit, serializable attributes go in
     (class name, declared I/O, and scalar constructor params -- never code, never
@@ -301,7 +304,8 @@ def _recipe_key(preprocessor, output_format: str | None = None) -> str:
     rebuilds it, private parameters included -- is hashed by that, in the form a
     chain declares it (a function by its path, a set sorted), instead of its
     public attributes. A value that cannot be declared that way falls back to
-    them."""
+    them. *sync*, the parameters of the synchronization the run goes through, is
+    part of the identity; without one the key is what it was before."""
     from apairo.core.chain_io import ChainDeclarationError, _encode
 
     scalar = (int, float, str, bool, type(None))
@@ -329,30 +333,28 @@ def _recipe_key(preprocessor, output_format: str | None = None) -> str:
         "sources": list(preprocessor.sources or []),
         "params": params,
     }
+    if sync is not None:
+        spec["sync"] = sync
     blob = json.dumps(spec, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
-class _SameClockFrames:
-    """The input channels of an asynchronous dataset, zipped row for row.
+class _GroupedFrames:
+    """The input channels of an asynchronous dataset, together in one sample.
 
     An asynchronous dataset iterates its interleaved event timeline, one channel
     per sample, so a preprocessor with several inputs never sees them together.
-    When every input sits on the *same* clock -- identical timestamps, typically
-    a derived channel and the channel it was derived from -- interleaving them is
-    pure loss: row ``i`` of each is one moment. This view serves that moment as
-    one sample, and places outputs by row, the way a single-input run does.
+    A subclass says which clock each sequence is served on, and what frame
+    ``row`` of a sequence holds; outputs are placed and stamped by that row, the
+    way a single-input run does.
 
     It exposes only what :func:`run` and its helpers use.
     """
 
-    def __init__(self, dataset: Any) -> None:
+    def __init__(self, dataset: Any, clocks: list[np.ndarray]) -> None:
         self._is_root: bool = bool(getattr(dataset, "_is_root", False))
         self.sequences: list[Any] = dataset.sequences if self._is_root else [dataset]
-        self._clocks = [
-            np.asarray(seq.timestamps[seq.keys[0]], dtype=float)
-            for seq in self.sequences
-        ]
+        self._clocks = clocks
         self._starts = np.concatenate([[0], np.cumsum([len(c) for c in self._clocks])])
 
     def __len__(self) -> int:
@@ -366,11 +368,13 @@ class _SameClockFrames:
 
     def __getitem__(self, idx: int) -> Sample:
         seq_idx, row = self._locate(idx)
-        seq = self.sequences[seq_idx]
         return Sample(
-            data={key: seq.loaders[key][row] for key in seq.keys},
+            data=self._frame(seq_idx, row),
             timestamp=float(self._clocks[seq_idx][row]),
         )
+
+    def _frame(self, seq_idx: int, row: int) -> dict[str, Any]:
+        raise NotImplementedError
 
     def __iter__(self):
         return (self[i] for i in range(len(self)))
@@ -389,6 +393,39 @@ class _SameClockFrames:
     def derived_path(self, idx: int, key: str, ext: str) -> Path:
         seq_idx, row = self._locate(idx)
         return self.sequences[seq_idx].derived_path(row, key, ext)
+
+
+class _SameClockFrames(_GroupedFrames):
+    """Inputs that all sit on the *same* clock -- identical timestamps, typically
+    a derived channel and the channel it was derived from -- zipped row for row:
+    row ``i`` of each is one moment."""
+
+    def __init__(self, dataset: Any) -> None:
+        root = getattr(dataset, "_is_root", False)
+        sequences = dataset.sequences if root else [dataset]
+        super().__init__(
+            dataset,
+            [np.asarray(s.timestamps[s.keys[0]], dtype=float) for s in sequences],
+        )
+
+    def _frame(self, seq_idx: int, row: int) -> dict[str, Any]:
+        seq = self.sequences[seq_idx]
+        return {key: seq.loaders[key][row] for key in seq.keys}
+
+
+class _SynchronizedFrames(_GroupedFrames):
+    """Inputs paired by a synchronization: one sample per reference tick it
+    kept. Rows are numbered over the kept ticks, and each carries its own tick's
+    time, so a dropped tick leaves a gap in the output's clock, never a shift."""
+
+    def __init__(self, dataset: Any, views: list, input_keys: list[str]) -> None:
+        super().__init__(dataset, [v.reference_timestamps for v in views])
+        self.views = views
+        self._input_keys = list(input_keys)
+
+    def _frame(self, seq_idx: int, row: int) -> dict[str, Any]:
+        view = self.views[seq_idx]
+        return {key: view.load(key, row) for key in self._input_keys}
 
 
 def _group_same_clock(dataset: Any, preprocessor: Preprocessor) -> Any:
@@ -416,8 +453,9 @@ def _group_same_clock(dataset: Any, preprocessor: Preprocessor) -> Any:
             f"{counts}. Inputs that share a clock -- identical timestamps, as "
             f"with a channel derived from another through timestamps_from -- are "
             f"grouped automatically. Channels on different clocks have to be "
-            f"synchronized first, and running a preprocess over a synchronized "
-            f"view is not supported yet."
+            f"synchronized, with a method and a tolerance you choose: "
+            f"run_preprocess(..., sync={{'reference': '{seq.keys[0]}', "
+            f"'method': 'nearest', 'tolerance': <seconds>}})."
         )
     logger.info(
         "%-20s  inputs %s share one clock -- grouped row for row",
@@ -435,6 +473,7 @@ def run(
     overwrite: bool = False,
     reuse: bool = False,
     output_format: str | None = None,
+    sync: Any = None,
     **dataset_kwargs,
 ) -> None:
     """Run a preprocessor on a dataset and persist the output channel.
@@ -446,7 +485,8 @@ def run(
     On an asynchronous dataset a preprocessor with several ``input_keys`` gets
     them in one sample when they share one clock (identical timestamps, as with
     a channel derived through ``timestamps_from``): they are zipped row for row,
-    and the output is numbered and stamped by that clock.
+    and the output is numbered and stamped by that clock. Inputs on different
+    clocks are paired by *sync*, and the output is on the reference's clock.
 
     The output is written in *output_format* when given, else in the
     preprocessor's ``output_loader``, else in its input channel's format when
@@ -471,16 +511,28 @@ def run(
             after changing the body.
         output_format: The format to write the output in, overriding the
             preprocessor's ``output_loader``.
+        sync: How to pair inputs on different clocks of an asynchronous dataset:
+            a dict of :meth:`~apairo.core.abstract_dataset.AbstractDataset.synchronize`
+            arguments (``reference``, a channel name and required; ``method``;
+            ``tolerance``), or the view ``synchronize()`` or ``load_view()``
+            returned on the same data. Each output holds one frame per reference
+            tick kept, with that tick's time. The parameters and a fingerprint
+            of the channels are recorded under ``sync`` in ``.apairo``, and
+            ``reuse`` compares both. Refused: an external clock, a matcher or
+            interpolator that cannot be imported by name, and a view with
+            further steps on it.
 
     Raises:
         FileExistsError: If output already exists and neither ``overwrite`` nor
             ``reuse`` is set, or whatever the flags when the run covers a split
             listing frames within sequences: run on the whole root instead.
         TypeError: If ``preprocessor`` is neither ``FramePreprocessor`` nor
-            ``SequencePreprocessor``.
+            ``SequencePreprocessor``, or ``sync`` is neither a dict nor a
+            synchronized view.
         ValueError: If a multi-input preprocessor's inputs are on different
-            clocks of an asynchronous dataset, or the output format is read-only
-            or cannot hold the output.
+            clocks of an asynchronous dataset and ``sync`` is not given, if
+            ``sync`` cannot be applied or recorded, or if the output format is
+            read-only or cannot hold the output.
     """
     root_dir = Path(root_dir)
     if not isinstance(preprocessor, (FramePreprocessor, SequencePreprocessor)):
@@ -489,7 +541,20 @@ def run(
             f"got {type(preprocessor).__name__}."
         )
     requested = output_format or getattr(preprocessor, "output_loader", None)
-    dataset = dataset_cls(root_dir, keys=preprocessor.input_keys, **dataset_kwargs)
+    opened = list(preprocessor.input_keys)
+    request = None
+    if sync is not None:
+        from apairo.dataset.async_layout.dataset import AsyncLayoutDataset
+
+        if not issubclass(dataset_cls, AsyncLayoutDataset):
+            raise ValueError(
+                f"sync= pairs the channels of an asynchronous dataset; "
+                f"{dataset_cls.__name__} is synchronous, its frames already hold "
+                f"every channel. Run without it."
+            )
+        request = _sync.read_request(sync)
+        opened = list(dict.fromkeys([*opened, *request.channels]))
+    dataset = dataset_cls(root_dir, keys=opened, **dataset_kwargs)
     # A split listing frames within sequences selects some of each one's frames.
     frame_split = getattr(dataset, "_frame_filter", None) is not None
     outputs = _OutputFormats(
@@ -499,18 +564,44 @@ def run(
         # A stacked array, row i being frame i, could not hold them.
         stacked_ok=not frame_split,
     )
-    dataset = _group_same_clock(dataset, preprocessor)
+    label = type(preprocessor).__name__
+    views: list = []
+    if request is not None:
+        views = _sync.synchronize(dataset, request, label)
+        dataset = _SynchronizedFrames(dataset, views, preprocessor.input_keys)
+    else:
+        dataset = _group_same_clock(dataset, preprocessor)
     n = len(dataset)
 
-    recipe = _recipe_key(preprocessor, requested)
+    recipe = _recipe_key(
+        preprocessor, requested, _sync.parameters(views) if views else None
+    )
     targets = _output_targets(dataset, preprocessor.outputs, root_dir, dataset_cls)
+    # What each sequence's registry keeps of the synchronization. The clocks are
+    # the sequence's own, so this is too.
+    sync_records: dict[Path, dict] = {}
+    clock_owners: dict[Path, str | None] = {}
+    for i, view in enumerate(views):
+        directory = dataset.sequences[i].derived_path(0, preprocessor.outputs[0], "npy")
+        registry = directory.parent.parent
+        sync_records[registry] = _sync.record(view)
+        clock_owners[registry] = _sync.shared_clock(view)
+        total = len(view._channel_ts[view.reference])
+        logger.info(
+            "%-20s  %s  %d of %d '%s' frames kept",
+            label,
+            registry.name,
+            len(view),
+            total,
+            view.reference,
+        )
     registries = {
         registry: _declared_channels(registry, dataset_kwargs.get("declare"))
         for _, registry, _ in targets
     }
     for _, registry, key in targets:
         _refuse_collision(key, registries[registry], registry)
-    own = sorted(set(preprocessor.outputs) & set(preprocessor.input_keys))
+    own = sorted(set(preprocessor.outputs) & set(opened))
     if own:
         raise ValueError(
             f"{type(preprocessor).__name__}: output '{own[0]}' is also its own "
@@ -563,10 +654,21 @@ def run(
     # reuse: an output already on disk under an identical recipe is a no-op; a
     # changed recipe regenerates (the old output is stale). Without reuse, any
     # existing output still raises unless overwrite is set.
-    if reuse and all(
-        holds_data(d) and (registered(key, r) or {}).get("recipe") == recipe
-        for d, r, key in targets
-    ):
+    # With a sync, a channel whose clock or frame count changed since makes the
+    # output stale too: the matching may not be the same any more.
+    def up_to_date(directory: Path, registry: Path, key: str) -> bool:
+        entry = registered(key, registry) or {}
+        if not holds_data(directory) or entry.get("recipe") != recipe:
+            return False
+        if registry not in sync_records:
+            return True
+        was = entry.get("sync")
+        return (
+            isinstance(was, dict)
+            and was.get("sources") == sync_records[registry]["sources"]
+        )
+
+    if reuse and all(up_to_date(*target) for target in targets):
         logger.info(
             "%-20s  %s  up to date (recipe match) -- skipped",
             preprocessor.__class__.__name__,
@@ -629,20 +731,28 @@ def run(
         raise
 
     keys = preprocessor.outputs
+    provenance: dict[str, Any] = {}
     logger.info("Done  ->  '%s' registered in %s", "', '".join(keys), root_dir)
     # Files land per sequence (derived_path routes each frame to its sub-sequence),
     # so on a root the channel must be declared in *each* sequence's channels.yaml
     # -- a single root-level registration would be unloadable. A single sequence
     # (root_dir is the sequence dir) registers once, unchanged.
     for seq_dir in dict.fromkeys(registry for _, registry, _ in targets):
+        timestamps_from = preprocessor.timestamps_from
+        if seq_dir in sync_records:
+            # On the reference's clock, whatever the preprocessor declares; and
+            # not shared with it once a frame was dropped.
+            timestamps_from = clock_owners[seq_dir]
+            provenance = {"sync": sync_records[seq_dir]}
         for key in keys:
             dataset_cls.register_channel(
                 seq_dir,
                 key,
                 outputs.name_of(key),
-                timestamps_from=preprocessor.timestamps_from,
+                timestamps_from=timestamps_from,
                 sources=preprocessor.sources,
                 recipe=recipe,
+                **provenance,
             )
     # Registered: the output is complete.
     for directory, _, _ in targets:
@@ -778,6 +888,15 @@ def _run_sequence(
                 if seq_ts:
                     np.savetxt(directory / "timestamps.txt", seq_ts)
             else:
+                if isinstance(dataset, _SynchronizedFrames) and len(result) != len(
+                    indices
+                ):
+                    raise ValueError(
+                        f"{preprocessor.__class__.__name__} returned {len(result)} "
+                        f"rows for key '{key}' on {len(indices)} synchronized "
+                        f"frames: with sync=, an output holds one row per kept "
+                        f"reference frame, or it would have no clock."
+                    )
                 fmt.write_channel(directory, key, result)
                 if seq_ts and len(seq_ts) == len(result):
                     np.savetxt(directory / "timestamps.txt", seq_ts)

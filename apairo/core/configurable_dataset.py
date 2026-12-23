@@ -79,6 +79,7 @@ class _RunPreprocessDescriptor:
                 overwrite=False,
                 reuse=False,
                 output_format=None,
+                sync=None,
                 **dataset_kwargs,
             ):
                 run(
@@ -88,6 +89,7 @@ class _RunPreprocessDescriptor:
                     overwrite=overwrite,
                     reuse=reuse,
                     output_format=output_format,
+                    sync=sync,
                     **{**opened, **dataset_kwargs},
                 )
 
@@ -100,6 +102,7 @@ class _RunPreprocessDescriptor:
             overwrite=False,
             reuse=False,
             output_format=None,
+            sync=None,
             **dataset_kwargs,
         ):
             run(
@@ -109,6 +112,7 @@ class _RunPreprocessDescriptor:
                 overwrite=overwrite,
                 reuse=reuse,
                 output_format=output_format,
+                sync=sync,
                 **dataset_kwargs,
             )
 
@@ -158,6 +162,7 @@ class ConfigurableDataset:
         timestamps_from: str | None = None,
         sources: list[str] | None = None,
         recipe: str | None = None,
+        sync: dict | None = None,
     ) -> None:
         """Register a preprocessed channel in ``sequence_dir/.apairo``.
 
@@ -170,6 +175,8 @@ class ConfigurableDataset:
             sources: Provenance -- channels this channel was derived from.
             recipe: Content hash of the producing preprocessor's declared config
                 (set by ``run_preprocess``; enables ``reuse=True`` skip/regenerate).
+            sync: Provenance -- the synchronization the channel was computed
+                through (set by ``run_preprocess(..., sync=...)``).
         """
         _register_channel(
             sequence_dir,
@@ -178,6 +185,7 @@ class ConfigurableDataset:
             timestamps_from=timestamps_from,
             sources=sources,
             recipe=recipe,
+            sync=sync,
         )
 
     @classmethod
@@ -236,6 +244,14 @@ class ConfigurableDataset:
     ``input_keys`` as its keys; a keyword argument given to ``run_preprocess``
     replaces the instance's own.
     ``overwrite=True`` recomputes even if the output already exists.
+
+    On an asynchronous dataset, inputs on different clocks are paired by
+    ``sync=``: the arguments of ``synchronize()``, or the view it returned. The
+    output is written on the reference channel's clock::
+
+        RawDataset.run_preprocess(
+            preprocessor, seq, sync={"reference": "lidar", "tolerance": 0.05}
+        )
 
     To preview a :class:`~apairo.core.preprocessor.FramePreprocessor` without
     writing anything, run the same instance lazily first:
