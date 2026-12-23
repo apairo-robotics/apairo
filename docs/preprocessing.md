@@ -175,7 +175,7 @@ from apairo_transform.interp import Se3Interp
 
 RawDataset.run_preprocess(
     TraversabilityFromTrajectory(lidar_key="velodyne_0", poses_key="gicp_poses"),
-    root,
+    "/data/tartan/seq_001",
     sync={
         "reference": "velodyne_0",
         "method": {"gicp_poses": Se3Interp()},   # velodyne_0 -> "previous"
