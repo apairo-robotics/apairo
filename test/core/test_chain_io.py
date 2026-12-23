@@ -98,13 +98,6 @@ def _stream(n: int = 6, offset: float = 0.0) -> StreamDataset:
     )
 
 
-@pytest.fixture(autouse=True)
-def _no_in_place_warning():
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", FutureWarning)
-        yield
-
-
 @pytest.fixture
 def deployed():
     ds = _stream().synchronize(reference="lidar", method={"pose": Lerp()})

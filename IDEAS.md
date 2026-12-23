@@ -494,7 +494,7 @@ Overlaps found when the rule was first applied:
   one.** `a = ds.transform(f); b = ds.transform(g)` gave `a is b`; a view saw
   steps added to its parent afterwards (`synchronize` excepted); re-running a
   notebook cell stacked a step twice. **Decided:** `in_place` unset warns
-  from 0.10, its default becomes `False` in 0.11 (see CHANGELOG). Open:
+  from 0.10, its default becomes `False` in 0.12 (see CHANGELOG). Open:
   whether `in_place=True` survives after that, since it is a second way.
 - **`AccumulateFrames` and `window(reduce=StackByPose())`** give the same
   cloud; the first keeps state and breaks under shuffling or several

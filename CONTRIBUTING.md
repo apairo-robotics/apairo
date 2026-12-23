@@ -75,8 +75,8 @@ These are the properties every change must preserve:
 9. **Methods return, they do not modify.** A method returns a new dataset
    and leaves the one it is called on unchanged, so `ds = ds.op(...)`
    reads the way it runs, and a dataset already built never changes
-   behind your back. `transform()` is the last exception and is
-   migrating: its in-place default is deprecated and flips in 0.12.
+   behind your back. `transform(..., in_place=True)` is the one exception,
+   and only when asked for.
 
 Two known, deliberate deviations (do not "fix" them without discussion):
 `SynchronizedView` reads parent loaders directly and bypasses parent
