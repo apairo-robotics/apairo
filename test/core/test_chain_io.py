@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import warnings
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -474,3 +475,86 @@ def test_a_numpy_float64_scalar_keeps_its_dtype(tmp_path):
     chain = load_chain(view.save(tmp_path / "c.json"), trusted=["test"])
     a, b = view.on(data)[0].data["img"], chain.on(data)[0].data["img"]
     assert b.dtype == a.dtype
+
+
+class Pair(NamedTuple):
+    a: int
+    b: np.ndarray
+
+
+class Hold:
+    """A step that only carries a value."""
+
+    def __init__(self, value) -> None:
+        self.value = value
+
+    def __call__(self, x):
+        return x
+
+
+def _reloaded(value, tmp_path):
+    view = _images().transform("img", Hold(value), in_place=False)
+    chain = load_chain(
+        view.inference("img").save(tmp_path / "c.json"), trusted=["test"]
+    )
+    (step,) = chain._final.steps
+    return step.fn.value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        np.zeros((0, 3), np.float32),
+        np.zeros((2, 0)),
+        np.arange(6).reshape(1, 2, 3),
+        np.array(["2020-01-01T00:00:00", "NaT"], "datetime64[ns]"),
+        np.array([1, 2], "timedelta64[us]"),
+        np.datetime64("2020-01-01T00:00:00", "ns"),
+        np.datetime64("2020-01-01T00:00:00", "us"),
+        np.timedelta64(3, "ms"),
+    ],
+    ids=repr,
+)
+def test_an_array_or_a_date_reloads_as_it_was(value, tmp_path):
+    """CH-18: (0, 3) reloaded as (0,), and a saved date could not be read."""
+    out = _reloaded(value, tmp_path)
+    assert type(out) is type(value) and out.dtype == value.dtype
+    assert out.shape == value.shape
+    np.testing.assert_array_equal(out, value)
+
+
+def test_a_named_tuple_reloads_as_itself(tmp_path):
+    """CH-18: it reloaded as a plain tuple, without its fields."""
+    out = _reloaded(Pair(1, np.arange(3)), tmp_path)
+    assert type(out) is Pair and out.a == 1 and out.b.tolist() == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        np.complex64(1 + 2j),
+        np.array([1j]),
+        np.longdouble(1) / 3,
+        np.ones(2, np.longdouble),
+        np.bytes_(b"a"),
+        np.array([b"a"]),
+        np.zeros(2, [("a", "f4")]),
+        np.zeros(1, [("a", "f4")])[0],
+        {1, "a"},
+        {(1, 2)},
+        {np.int64(1)},
+    ],
+    ids=repr,
+)
+def test_a_value_json_cannot_hold_is_refused_by_name(value, tmp_path):
+    """CH-18: a raw TypeError at save(), or a file that could not be read."""
+    with pytest.raises(ChainDeclarationError, match="Hold.value"):
+        _reloaded(value, tmp_path)
+
+
+def test_a_filter_predicate_is_not_saved(tmp_path):
+    """CH-19: on() drops filters, yet save() refused one made with a lambda."""
+    ds = _stream().synchronize(reference="lidar").filter(lambda s: True)
+    view = ds.inference("lidar")
+    chain = load_chain(view.save(tmp_path / "c.json"))
+    assert len(ds) == 5 and len(chain.on(_stream())) == 6  # filters are dropped
