@@ -20,7 +20,9 @@ from apairo.core._ops import records
 from apairo.core.config import (
     CHANNELS_FILE,
     CONFIG_DIR,
+    ConfigError,
     config_exists,
+    config_lock,
     read_calibration,
     read_config,
     read_manifest,
@@ -509,6 +511,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                 "version": existing.get("version", 1),
                 "channels": channels,
             }
+            config.pop("removed", None)  # init brings a removed channel back
 
         write_config(root, config)
         # Record the dataset identity in the root manifest so tooling (e.g.
@@ -534,14 +537,15 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
         if not known:
             return
         try:
-            manifest = read_manifest(self._root)
-            if manifest.get("class"):
+            if read_manifest(self._root).get("class"):
                 return
-            manifest["class"] = known[0].__name__
-            manifest.setdefault("name", self._root.name)
-            write_manifest(self._root, manifest)
-        except OSError:
-            pass
+            with config_lock(self._root):
+                manifest = read_manifest(self._root)  # changed meanwhile?
+                manifest.setdefault("class", known[0].__name__)
+                manifest.setdefault("name", self._root.name)
+                write_manifest(self._root, manifest)
+        except (OSError, ConfigError):
+            pass  # a malformed one is not needed to load: `check` reports it
 
     @classmethod
     def unregistered_channels(cls, directory: str | Path) -> dict[str, str]:
@@ -582,7 +586,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             data: Also delete the channel's per-sequence data (destructive).
             deleted: When given, the paths actually deleted are appended to it.
         """
-        entry = _remove_channel(directory, key, data=False)
+        entry = _remove_channel(directory, key, data=False, tombstone=not data)
         if data:
             import shutil
 
@@ -708,7 +712,8 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             # The profile decides the default channels, not the snapshot
             # channels.yaml held when it was written: the declared raw channels
             # of the profile, then the modalities present on disk but not yet
-            # declared.
+            # declared, except those removed on purpose.
+            removed = config.get("removed") or []
             defaults = [
                 k
                 for k, v in channels.items()
@@ -720,6 +725,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
                 k
                 for k in sorted(self.available_keys)
                 if k not in channels
+                and k not in removed
                 and not self._modalities[k].optional
                 and self._is_present(self._root, k)
             ]
@@ -1065,6 +1071,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             return None  # no per-frame anchor -> clockless
         rows = self._full_anchor_rows()
         seqs, stems = self.frame_sequence_ids, self.frame_stems
+        checked: set[str] = set()  # once per sequence: it reads every frame name
         out: list[float] = []
         for i in range(len(self)):
             seq = seqs[i]
@@ -1072,13 +1079,14 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             arr = seq_stamps.get(seq)
             if arr is None:  # a loaded sequence has no sidecar -> clockless
                 return None
-            if not self._rows_fit(seq, len(arr)):
+            if seq not in checked and not self._rows_fit(seq, len(arr)):
                 raise ValueError(
                     f"{label}: sequence '{seq}' sidecar '{name}' has {len(arr)} "
                     f"row(s) for {len(rows[seq])} frame(s) on disk. Rows are "
                     f"matched to frames by rank, so a missing or extra frame "
                     f"would shift them."
                 )
+            checked.add(seq)
             out.append(float(arr[row]))
         return self._validate_clock(label, np.asarray(out, dtype=float))
 
@@ -1099,6 +1107,7 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             by_seq.setdefault(self._seq_root(f).name, []).append(f)
         rows = self._full_anchor_rows()
         seqs, stems = self.frame_sequence_ids, self.frame_stems
+        checked: set[str] = set()
         out: list[Path] = []
         for i in range(len(self)):
             seq = seqs[i]
@@ -1106,12 +1115,13 @@ class ProfiledDataset(SynchronousDataset, ConfigurableDataset):
             seq_files = by_seq.get(seq, [])
             if not seq_files:  # a loaded sequence has no clock source -> clockless
                 return None
-            if not self._rows_fit(seq, len(seq_files)):
+            if seq not in checked and not self._rows_fit(seq, len(seq_files)):
                 raise ValueError(
                     f"{label}: sequence '{seq}' has {len(seq_files)} clock file(s) "
                     f"for {len(rows[seq])} frame(s) -- the clock source must be "
                     f"1:1 co-indexed with the frames."
                 )
+            checked.add(seq)
             out.append(seq_files[row])
         return out
 

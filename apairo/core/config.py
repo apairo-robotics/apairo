@@ -931,6 +931,7 @@ def remove_channel(
     *,
     data: bool = False,
     deleted: list[Path] | None = None,
+    tombstone: bool = False,
 ) -> dict:
     """Remove a channel's declaration from ``root_dir/.apairo/channels.yaml``.
 
@@ -958,6 +959,9 @@ def remove_channel(
             file only, never the folder.
         deleted: When given, the paths actually deleted are appended to it, so
             a caller can tell a purge that removed nothing.
+        tombstone: Also note the channel under ``removed`` in the file, for a
+            dataset whose profile would otherwise load it again by default.
+            Registering it, or ``init``, brings it back.
 
     Returns:
         The removed channel's metadata entry -- so a caller can tell whether it
@@ -1020,6 +1024,8 @@ def remove_channel(
                 f"'{channel}' without --purge to keep the files."
             )
     channels.pop(channel)
+    if tombstone:
+        config["removed"] = sorted({*config.get("removed", []), channel})
     write_config(root_dir, config)
     if data:
         import shutil

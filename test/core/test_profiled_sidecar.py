@@ -91,3 +91,67 @@ def test_default_channels_survive_a_sidecar_with_only_a_derived_channel(tmp_path
         np.save(d / f"{i:06d}.npy", np.zeros(2))
     SemanticKittiDataset.register_channel(root, "ground", "npys", sources=["lidar"])
     assert sorted(SemanticKittiDataset(root).keys) == ["labels", "lidar"]
+
+
+def test_a_removed_channel_stays_out_until_brought_back(tmp_path):
+    """Review 2026-12-23, CFG-14: the profile names it and its files are there,
+    but `remove_channel` says the dataset stops loading it."""
+    from apairo.core.config import verify_config
+
+    root = _tree(tmp_path)
+    SemanticKittiDataset(root)
+    SemanticKittiDataset.remove_channel(root, "labels")
+    assert SemanticKittiDataset(root).keys == ["lidar"]
+    assert not [i for i in verify_config(root) if "'removed'" in i]
+    assert SemanticKittiDataset(root, keys=["labels"]).keys == ["labels"]
+    SemanticKittiDataset.init(root, merge=True)
+    assert sorted(SemanticKittiDataset(root).keys) == ["labels", "lidar"]
+
+
+def test_a_malformed_manifest_does_not_prevent_opening(tmp_path):
+    """Review 2026-12-23, CFG-15: it is not needed to load, and left alone."""
+    root = _tree(tmp_path)
+    manifest = root / ".apairo" / "dataset.yaml"
+    manifest.parent.mkdir()
+    manifest.write_text("- a\n")
+    assert sorted(SemanticKittiDataset(root).keys) == ["labels", "lidar"]
+    assert manifest.read_text() == "- a\n"
+
+
+def test_noting_the_class_waits_for_a_manifest_being_written(tmp_path, monkeypatch):
+    """Review 2026-12-23, CFG-15: what another process writes meanwhile stays."""
+    from apairo.core import profiled_dataset
+    from apairo.core.config import read_manifest, write_manifest
+
+    root = _tree(tmp_path)
+    SemanticKittiDataset(root)
+    write_manifest(root, {"name": "old"})
+    calls = []
+
+    def read(path):
+        manifest = read_manifest(path)
+        if not calls:  # another process renames it right after this reading
+            write_manifest(root, {"name": "new"})
+        calls.append(path)
+        return manifest
+
+    monkeypatch.setattr(profiled_dataset, "read_manifest", read)
+    SemanticKittiDataset(root)
+    assert read_manifest(root)["name"] == "new"
+    assert read_manifest(root)["class"] == "SemanticKittiDataset"
+
+
+def test_a_long_sidecar_is_checked_once_per_sequence(tmp_path, monkeypatch):
+    """Review 2026-12-23, CFG-12: once per frame made opening quadratic."""
+    root = _tree(tmp_path)
+    np.savetxt(root / "sequences" / "00" / "times.txt", np.arange(5) * 0.1)
+    calls = []
+    fit = SemanticKittiDataset._rows_fit
+    monkeypatch.setattr(
+        SemanticKittiDataset,
+        "_rows_fit",
+        lambda self, seq, n: calls.append(seq) or fit(self, seq, n),
+    )
+    ds = SemanticKittiDataset(root)
+    assert ds[2].timestamp == pytest.approx(0.2)
+    assert calls == ["00"]
